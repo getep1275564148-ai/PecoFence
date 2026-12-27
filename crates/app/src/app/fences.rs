@@ -421,7 +421,7 @@ impl App {
             .map(|a| (a.backdrop.map(backdrop_mode_for), a.opacity.unwrap_or(1.0)))
             .unwrap_or((None, 1.0));
         w.set_appearance(bd, op);
-        w.set_glass_override(glass_override_for(&f));
+        w.set_glass_override(super::visuals::glass_override_for(&f));
         w.set_title_on_hover(f.appearance.as_ref().and_then(|a| a.title_on_hover));
         w.set_title_hidden(f.appearance.as_ref().is_some_and(|a| a.title_hidden));
         w.set_transparent_on_hover(

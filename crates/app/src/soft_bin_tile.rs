@@ -475,16 +475,16 @@ fn move_tile_no_activate(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
 
 fn track_mouse_leave(hwnd: HWND) {
     #[repr(C)]
-    struct TrackMouseEvent {
+    struct TrackMouseEventData {
         cb_size: u32,
         dw_flags: u32,
         hwnd_track: *mut core::ffi::c_void,
         dw_hover_time: u32,
     }
-    windows_core::link!("user32.dll" "system" fn TrackMouseEvent(lp: *mut TrackMouseEvent) -> i32);
+    windows_core::link!("user32.dll" "system" fn TrackMouseEvent(lp: *mut TrackMouseEventData) -> i32);
     const TME_LEAVE: u32 = 0x0000_0002;
-    let mut tme = TrackMouseEvent {
-        cb_size: std::mem::size_of::<TrackMouseEvent>() as u32,
+    let mut tme = TrackMouseEventData {
+        cb_size: std::mem::size_of::<TrackMouseEventData>() as u32,
         dw_flags: TME_LEAVE,
         hwnd_track: hwnd.0,
         dw_hover_time: 0,

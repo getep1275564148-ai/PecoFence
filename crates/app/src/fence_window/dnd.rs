@@ -1563,12 +1563,12 @@ impl DropHandler for FenceDropHandler {
                         || (key_state & dragdrop::MK_ALT != 0)
                         || (key_state & (dragdrop::MK_CONTROL | dragdrop::MK_SHIFT)
                             == (dragdrop::MK_CONTROL | dragdrop::MK_SHIFT));
-                    let mode = if on_desktop
+                    let desktop_refile = on_desktop
                         && folder.is_none()
                         && self.from_desktop_shell
                         && mode == TransferMode::Link
-                        && !explicit_link
-                    {
+                        && !explicit_link;
+                    let mode = if desktop_refile {
                         TransferMode::Move
                     } else {
                         mode
@@ -1602,11 +1602,6 @@ impl DropHandler for FenceDropHandler {
                     // ways the shell knows (`tell_target_moves`), and must not finish a move
                     // of its own. For a mixed desktop re-file (allowed=LINK), return None so
                     // Explorer performs no link/copy side effect on the desktop.
-                    let desktop_refile = on_desktop
-                        && folder.is_none()
-                        && self.from_desktop_shell
-                        && mode == TransferMode::Move
-                        && effect != DropEffect::Move;
                     moves_itself = effect == DropEffect::Move;
                     if desktop_refile {
                         DropEffect::None

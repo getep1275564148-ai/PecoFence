@@ -2180,6 +2180,7 @@ impl App {
         );
         // The card that offers Fluent leaves at once when the user chose Fluent elsewhere.
         self.retire_live_wallpaper_card();
+        self.sync_soft_bin_appearance();
     }
 
     /// Global icon tint / shortcut arrows changed: flush the caches and let icons reload

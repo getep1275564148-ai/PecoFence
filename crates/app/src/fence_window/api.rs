@@ -558,6 +558,17 @@ impl FenceWindow {
         show_with_fade(&self.view, self.hwnd(), entrance);
     }
 
+    /// Fades the window out without retiring it (used to collapse the expanded Soft Recycle Bin
+    /// panel back behind its 84x84 desktop Master Tile).
+    pub fn hide_panel(&self) {
+        hide_with_fade(&self.view, self.hwnd(), false, false);
+    }
+
+    /// Whether the fence window is currently visible on screen.
+    pub fn is_visible(&self) -> bool {
+        pecofence_platform::desktop::is_visible(self.hwnd())
+    }
+
     /// Ends a fade-in at once: the window (and its shadow) stand at full strength now. For a
     /// window the user already holds (a tab torn off by a drag).
     pub fn show_at_once(&self) {

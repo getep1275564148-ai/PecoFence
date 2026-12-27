@@ -113,6 +113,7 @@ pub(super) enum UndoStep {
     },
     /// Items moved into the dual-layer soft recycle bin: Ctrl+Z restores the whole batch.
     SoftBinTrash {
+        batch_id: u64,
         ids: Vec<uuid::Uuid>,
     },
 }
@@ -126,10 +127,18 @@ pub(super) enum UndoNotice {
     Refiled(u64),
     /// The fence sent to another virtual desktop.
     Desktops(FenceId),
+    /// The soft recycle bin batch of this id.
+    SoftBinTrash(u64),
 }
 
 /// Ids of the 「立即应用」 steps, so the notice undoes its own one.
 static NEXT_REFILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Ids of soft-bin trash batches for the in-app Ctrl+Z undo toast.
+static NEXT_SOFT_BIN_BATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) fn next_soft_bin_batch_id() -> u64 {
+    NEXT_SOFT_BIN_BATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl UndoStep {
     pub(super) fn folder_item_renamed(&mut self, rename: &FolderRename) {
@@ -634,6 +643,9 @@ impl App {
             (UndoStep::Deleted(d), UndoNotice::Deleted(fence)) => d.fence.id == fence,
             (UndoStep::Refiled { id, .. }, UndoNotice::Refiled(want)) => *id == want,
             (UndoStep::Desktops { fence, .. }, UndoNotice::Desktops(want)) => *fence == want,
+            (UndoStep::SoftBinTrash { batch_id, .. }, UndoNotice::SoftBinTrash(want)) => {
+                *batch_id == want
+            }
             _ => false,
         }) else {
             tracing::info!(?target, "no longer undoable");
@@ -875,7 +887,17 @@ impl App {
                 before,
             } => usize::from(self.undo_merge(fence, &tabs, before)),
             UndoStep::Split { change, .. } => usize::from(self.undo_split(*change)),
-            UndoStep::SoftBinTrash { ids } => self.soft_bin_restore(&ids),
+            UndoStep::SoftBinTrash { batch_id, ids } => {
+                if self
+                    .undo_notice
+                    .as_ref()
+                    .is_some_and(|(_, t)| *t == UndoNotice::SoftBinTrash(batch_id))
+                    && let Some((notice, _)) = self.undo_notice.take()
+                {
+                    notice.leave();
+                }
+                self.soft_bin_restore(&ids)
+            }
         };
         tracing::info!(kind, from, done, left = self.undo.len(), "undone");
         if done > 0 {
@@ -1173,6 +1195,39 @@ impl App {
             );
         }
         first
+    }
+
+    /// After dropping items into the soft recycle bin: shows an in-app Liquid Glass toast with
+    /// a clickable「撤销」button and Ctrl+Z hint (shown on every trash drop, auto-dismisses).
+    pub(super) fn offer_undo_soft_bin(&mut self, batch_id: u64, count: usize, evicted: usize) {
+        let title = if count == 1 {
+            "已移入软回收站".to_string()
+        } else {
+            format!("已移入软回收站（{count} 项）")
+        };
+        let body = if evicted > 0 {
+            format!("按 Ctrl+Z 或点“撤销”立即恢复（{evicted} 项旧文件超配额已自动归档备份）")
+        } else {
+            "按 Ctrl+Z 或点“撤销”可立即恢复".to_string()
+        };
+        if self.retarget_undo_notice(&title, &body, UndoNotice::SoftBinTrash(batch_id)) {
+            return;
+        }
+        self.undo_notice = None;
+        match crate::notice::Notice::show(
+            &self.ctx,
+            &title,
+            &body,
+            pecofence_core::i18n::text("撤销"),
+            crate::notice::locale(),
+            &self.undo_notice_avoid_rects(),
+        ) {
+            Ok(notice) => {
+                notice.stay_for(4_500);
+                self.undo_notice = Some((notice, UndoNotice::SoftBinTrash(batch_id)));
+            }
+            Err(error) => tracing::warn!(%error, "soft bin undo toast not shown"),
+        }
     }
 
     /// The undo notice was clicked, closed or timed out.

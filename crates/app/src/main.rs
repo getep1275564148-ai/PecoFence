@@ -35,6 +35,7 @@ mod shell_dialog;
 mod shell_host;
 mod shell_shot;
 mod soft_bin_dock;
+mod soft_bin_tile;
 mod state;
 mod web_plugin;
 

@@ -760,9 +760,11 @@ pub struct App {
     undo_waiting: bool,
     /// The 「新建栅栏」 / 「在此显示文件夹…」 buttons after a desktop marquee, with its rectangle.
     marquee_offer: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
-    /// Persistent dual-layer soft recycle bin store and floating drag-time drop dock.
+    /// Persistent dual-layer soft recycle bin store, floating drag-time drop dock, and desktop
+    /// 84×84 Master Recycle Bin tile.
     soft_bin: pecofence_core::soft_bin::SoftBinStore,
     soft_bin_dock: Option<crate::soft_bin_dock::SoftBinDock>,
+    soft_bin_tile: Option<crate::soft_bin_tile::SoftBinTile>,
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
@@ -3135,6 +3137,7 @@ impl App {
             marquee_offer: None,
             soft_bin,
             soft_bin_dock: None,
+            soft_bin_tile: None,
             marquee_offer_leaving: None,
             offer_ask: None,
             offer_asks: 0,
@@ -5198,6 +5201,9 @@ impl App {
             Command::SoftBinEmptyToBackup => self.soft_bin_empty_to_backup(),
             Command::SoftBinOpenBackups => self.soft_bin_open_backups(),
             Command::CreateSoftBinFence { x, y } => self.create_or_focus_soft_bin_fence(x, y),
+            Command::ToggleMasterSoftBin { anchor } => self.toggle_master_soft_bin(anchor),
+            Command::SoftBinTileMoved { x, y } => self.soft_bin.set_tile_pos(x, y),
+            Command::OpenSoftBinAppearance => self.open_soft_bin_appearance(),
             Command::DesktopMarquee(event) => self.on_desktop_marquee(event),
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),
             Command::CancelCut => self.cancel_cut(),

@@ -796,6 +796,17 @@ pub enum Command {
         x: i32,
         y: i32,
     },
+    /// Toggle the expanded Soft Recycle Bin panel anchored beside the 84x84 desktop Master Tile.
+    ToggleMasterSoftBin {
+        anchor: RECT,
+    },
+    /// Persist the 84x84 desktop Master Soft Recycle Bin tile's screen position.
+    SoftBinTileMoved {
+        x: i32,
+        y: i32,
+    },
+    /// Open「设置 › 栅栏 › 外观」to customize the Soft Recycle Bin's Liquid Glass appearance.
+    OpenSoftBinAppearance,
     /// A window of the Peek (the search box, a dimmer) lost the keyboard to a window of another
     /// thread, which Windows does not name with the message (`App::peek_keyboard_left`).
     PeekKeyboardLeft,

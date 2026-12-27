@@ -1,18 +1,21 @@
-//! Direct2D renderers for PoC-2 Dual-Layer Soft Recycle Bin:
-//! 1. `TrashDockPill`: floating Liquid Glass drop-to-trash pill shown only while dragging icons.
-//! 2. `SoftBinPanel`: persistent Global Soft Recycle Bin fence content + pinned bottom action bar
-//!    (`还原选中` / `清空至备份`) with single-click toggle selection and shrink-fade empty motion.
+//! Direct2D renderers for PoC-2.5 Dual-Layer Soft Recycle Bin:
+//! 1. `SoftBinLook`: customizable Liquid Glass / Frosted appearance shared with「设置 › 栅栏 › 外观」.
+//! 2. `TrashDockPill`: pure iconic 76×76 DIP floating drag-time trash tile (zero clutter text,
+//!    instant rose-red glow + lifted lid on drag hover).
+//! 3. `MasterBinTile`: desktop-resident 84×84 DIP Master Recycle Bin tile with sculpted vector
+//!    trash icon and sleek count badge.
+//! 4. `SoftBinPanel`: expanded Global Soft Recycle Bin fence list + pinned bottom action bar.
 
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
-use crate::theme::{Theme, font_icons, font_text, lerp, with_alpha};
+use crate::theme::{Theme, font_icons, font_text, with_alpha};
 use windows_canvas::{
     ColorF, DrawingSession, FontWeight, ParagraphAlignment, Rect, RoundedRect, TextAlignment,
-    TextFormat, WordWrapping,
+    TextFormat, Vector2, WordWrapping,
 };
 use windows_core::Result;
 
-/// Segoe Fluent Icons glyphs.
+/// Segoe Fluent Icons glyphs for list rows & footer buttons.
 const GLYPH_TRASH: &str = "\u{E74D}";
 const GLYPH_RESTORE: &str = "\u{E777}";
 const GLYPH_ARCHIVE: &str = "\u{E7B8}";
@@ -20,201 +23,362 @@ const GLYPH_FOLDER: &str = "\u{E8B7}";
 const GLYPH_FILE: &str = "\u{E8A5}";
 const GLYPH_CHECK: &str = "\u{E73E}";
 
-/// Logical DIP dimensions of the floating drag-time trash dock pill.
-pub const DOCK_WIDTH_DIP: f32 = 256.0;
-pub const DOCK_HEIGHT_DIP: f32 = 60.0;
+/// Compact iconic square size (DIPs) of the floating drag-time trash dock.
+pub const DOCK_SIZE_DIP: f32 = 76.0;
+/// Desktop-resident Master Recycle Bin tile size (DIPs) — golden 84×84 proportion.
+pub const MASTER_TILE_DIP: f32 = 84.0;
 
-/// Logical DIP height of each row and the persistent bottom bar inside the Soft Recycle Bin fence.
+/// Logical DIP height of each row and the persistent bottom bar inside the expanded SoftBin fence.
 pub const ROW_HEIGHT_DIP: f32 = 44.0;
 pub const ROW_GAP_DIP: f32 = 4.0;
 pub const FOOTER_HEIGHT_DIP: f32 = 46.0;
 pub const LIST_PAD_DIP: f32 = 8.0;
 
-/// Renders the floating Liquid Glass drag-time trash pill.
-pub struct TrashDockPill {
-    title_fmt: TextFormat,
-    sub_fmt: TextFormat,
-    glyph_fmt: TextFormat,
+/// Visual parameters synced live from the「软回收站」fence's「设置 › 栅栏 › 外观」override.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftBinLook {
+    pub bg: ColorF,
+    pub sheen: ColorF,
+    pub rim: ColorF,
+    pub rim_width: f32,
+    pub icon: ColorF,
+    pub accent: ColorF,
+    pub corner_radius: f32,
 }
 
-impl TrashDockPill {
-    pub fn new(locale: &str) -> Result<Self> {
-        let mk = |font: &str, size: f32, weight: FontWeight| -> Result<TextFormat> {
-            Ok(TextFormat::with_locale(font, size, weight, locale)?
-                .with_alignment(TextAlignment::Leading)
-                .with_paragraph_alignment(ParagraphAlignment::Center)
-                .with_word_wrapping(WordWrapping::NoWrap))
-        };
-        Ok(Self {
-            title_fmt: mk(font_text(), 13.5, FontWeight(600))?,
-            sub_fmt: mk(font_text(), 11.0, FontWeight::NORMAL)?,
-            glyph_fmt: TextFormat::with_locale(font_icons(), 20.0, FontWeight::NORMAL, locale)?
-                .with_alignment(TextAlignment::Center)
-                .with_paragraph_alignment(ParagraphAlignment::Center)
-                .with_word_wrapping(WordWrapping::NoWrap),
-        })
-    }
-
-    /// Draws the floating pill. `hover` is in `0.0..=1.0` (0 = visible idle, 1 = drag hovering).
-    pub fn draw(
-        &self,
-        s: &DrawingSession<'_>,
-        width: f32,
-        height: f32,
-        hover: f32,
-        drag_count: usize,
-    ) -> Result<()> {
-        let h = hover.clamp(0.0, 1.0);
-        s.clear(ColorF {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        });
-
-        let pad = 2.0;
-        let rect = Rect::new(pad, pad, width - pad, height - pad);
-        let radius = (height - pad * 2.0) * 0.5;
-
-        // Smoked Liquid Glass base transitioning smoothly into warm rose-red glow on drag hover.
-        let idle_bg = ColorF {
-            r: 0.07,
-            g: 0.09,
-            b: 0.13,
-            a: 0.80,
-        };
-        let hot_bg = ColorF {
-            r: 0.62,
-            g: 0.11,
-            b: 0.17,
-            a: 0.88,
-        };
-        let fill = lerp(idle_bg, hot_bg, h);
-        s.fill_rounded_rect(
-            &RoundedRect::uniform(rect, radius),
-            &s.create_solid_brush(fill)?,
-        );
-
-        // Soft top glass sheen highlight.
-        let sheen_rect = Rect::new(rect.left + 10.0, rect.top + 1.5, rect.right - 10.0, rect.top + 16.0);
-        let sheen = ColorF {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.07 + 0.07 * h,
-        };
-        s.fill_rounded_rect(
-            &RoundedRect::uniform(sheen_rect, 8.0),
-            &s.create_solid_brush(sheen)?,
-        );
-
-        // Subtle anti-aliased Liquid Glass rim.
-        let idle_rim = ColorF {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.22,
-        };
-        let hot_rim = ColorF {
-            r: 1.0,
-            g: 0.68,
-            b: 0.72,
-            a: 0.72,
-        };
-        let inset = Rect::new(rect.left + 0.5, rect.top + 0.5, rect.right - 0.5, rect.bottom - 0.5);
-        s.draw_rounded_rect(
-            &RoundedRect::uniform(inset, (radius - 0.5).max(1.0)),
-            &s.create_solid_brush(lerp(idle_rim, hot_rim, h))?,
-            1.0 + 0.5 * h,
-        );
-
-        // Circular icon badge on the left.
-        let badge_d = 36.0;
-        let badge_x = rect.left + 12.0;
-        let badge_y = rect.top + (rect.bottom - rect.top - badge_d) * 0.5;
-        let badge_r = Rect::from_xywh(badge_x, badge_y, badge_d, badge_d);
-        let badge_bg = lerp(
-            ColorF {
+impl Default for SoftBinLook {
+    fn default() -> Self {
+        Self {
+            bg: ColorF {
+                r: 0.08,
+                g: 0.10,
+                b: 0.15,
+                a: 0.72,
+            },
+            sheen: ColorF {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
                 a: 0.10,
             },
+            rim: ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.24,
+            },
+            rim_width: 1.0,
+            icon: ColorF {
+                r: 0.96,
+                g: 0.97,
+                b: 1.0,
+                a: 0.94,
+            },
+            accent: ColorF {
+                r: 0.36,
+                g: 0.64,
+                b: 1.0,
+                a: 1.0,
+            },
+            corner_radius: 22.0,
+        }
+    }
+}
+
+/// Draws a crisp vector sculpted trash-can icon centered at `(cx, cy)` with nominal size `sz` DIPs.
+/// When `open_lid` is true (drag hovering over the bin), the lid lifts upward cleanly.
+fn draw_trash_icon(
+    s: &DrawingSession<'_>,
+    cx: f32,
+    cy: f32,
+    sz: f32,
+    open_lid: bool,
+    ink: ColorF,
+) -> Result<()> {
+    let brush = s.create_solid_brush(ink)?;
+    let subtle = s.create_solid_brush(with_alpha(ink, ink.a * 0.62))?;
+
+    let stroke = (sz * 0.072).clamp(1.6, 2.8);
+    let body_w = sz * 0.64;
+    let body_h = sz * 0.62;
+    let lid_w = sz * 0.80;
+    let lid_h = stroke * 1.15;
+    let handle_w = sz * 0.28;
+    let handle_h = sz * 0.14;
+
+    let body_top = cy - body_h * 0.34;
+    let body_r = Rect::from_xywh(cx - body_w * 0.5, body_top, body_w, body_h);
+    let body_rad = (sz * 0.14).clamp(3.0, 6.0);
+
+    // Subtle translucent fill inside bin body for glass depth.
+    s.fill_rounded_rect(
+        &RoundedRect::uniform(body_r, body_rad),
+        &s.create_solid_brush(with_alpha(ink, ink.a * 0.14))?,
+    );
+    s.draw_rounded_rect(&RoundedRect::uniform(body_r, body_rad), &brush, stroke);
+
+    // Three vertical flutes inside bin body.
+    let flute_top = body_r.top + body_h * 0.22;
+    let flute_bot = body_r.bottom - body_h * 0.20;
+    for dx in [-body_w * 0.22, 0.0, body_w * 0.22] {
+        let fx = cx + dx;
+        s.draw_line(
+            Vector2::new(fx, flute_top),
+            Vector2::new(fx, flute_bot),
+            &subtle,
+            (stroke * 0.85).max(1.4),
+        );
+    }
+
+    // Lid + handle (lifts cleanly when drag hovers over bin).
+    let lift = if open_lid { sz * 0.13 } else { 0.0 };
+    let lid_y = body_top - stroke * 1.55 - lid_h - lift;
+    let lid_r = Rect::from_xywh(cx - lid_w * 0.5, lid_y, lid_w, lid_h);
+    s.fill_rounded_rect(&RoundedRect::uniform(lid_r, lid_h * 0.5), &brush);
+
+    let handle_r = Rect::from_xywh(
+        cx - handle_w * 0.5,
+        lid_y - handle_h + stroke * 0.35,
+        handle_w,
+        handle_h,
+    );
+    s.draw_rounded_rect(
+        &RoundedRect::uniform(handle_r, handle_h * 0.45),
+        &brush,
+        stroke * 0.92,
+    );
+    Ok(())
+}
+
+/// Draws a sleek liquid-glass squircle icon tile (used by both the 76×76 drag dock and 84×84
+/// desktop Master Recycle Bin tile). Zero clutter text; only icon + optional numeric count badge.
+fn draw_bin_tile(
+    s: &DrawingSession<'_>,
+    badge_fmt: &TextFormat,
+    width: f32,
+    height: f32,
+    look: &SoftBinLook,
+    hot_drop: bool,
+    pointer_hover: bool,
+    badge_count: usize,
+) -> Result<()> {
+    s.clear(ColorF {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.0,
+    });
+
+    // Leave 4 DIP breathing room around tile so DWM scale pop never clips anti-aliased edges.
+    let pad = 4.0;
+    let rect = Rect::new(pad, pad, width - pad, height - pad);
+    let max_r = ((rect.right - rect.left).min(rect.bottom - rect.top)) * 0.5;
+    let radius = look.corner_radius.clamp(6.0, max_r);
+
+    let (fill, rim_color, rim_w, icon_color) = if hot_drop {
+        (
+            ColorF {
+                r: 0.78,
+                g: 0.13,
+                b: 0.21,
+                a: 0.90,
+            },
+            ColorF {
+                r: 1.0,
+                g: 0.68,
+                b: 0.72,
+                a: 0.85,
+            },
+            1.6,
+            ColorF {
+                r: 1.0,
+                g: 0.97,
+                b: 0.97,
+                a: 1.0,
+            },
+        )
+    } else if pointer_hover {
+        let boosted_bg = ColorF {
+            r: (look.bg.r + 0.06).min(1.0),
+            g: (look.bg.g + 0.06).min(1.0),
+            b: (look.bg.b + 0.06).min(1.0),
+            a: (look.bg.a + 0.08).min(0.95),
+        };
+        let boosted_rim = with_alpha(look.rim, (look.rim.a + 0.18).min(0.9));
+        (boosted_bg, boosted_rim, look.rim_width.max(1.0), look.icon)
+    } else {
+        (look.bg, look.rim, look.rim_width, look.icon)
+    };
+
+    // Main glass squircle fill.
+    s.fill_rounded_rect(
+        &RoundedRect::uniform(rect, radius),
+        &s.create_solid_brush(fill)?,
+    );
+
+    // Subtle upper liquid-glass specular sheen.
+    let sheen_r = Rect::new(
+        rect.left + 8.0,
+        rect.top + 1.5,
+        rect.right - 8.0,
+        rect.top + (rect.bottom - rect.top) * 0.34,
+    );
+    let sheen_c = if hot_drop {
+        ColorF {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.16,
+        }
+    } else {
+        look.sheen
+    };
+    if sheen_c.a > 0.005 {
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(sheen_r, (radius - 6.0).max(4.0)),
+            &s.create_solid_brush(sheen_c)?,
+        );
+    }
+
+    // Soft anti-aliased hairline rim (omitted cleanly when user sets 边框高光 = 0%).
+    if rim_w > 0.05 && rim_color.a > 0.01 {
+        let inset = Rect::new(
+            rect.left + 0.5,
+            rect.top + 0.5,
+            rect.right - 0.5,
+            rect.bottom - 0.5,
+        );
+        s.draw_rounded_rect(
+            &RoundedRect::uniform(inset, (radius - 0.5).max(1.0)),
+            &s.create_solid_brush(rim_color)?,
+            rim_w,
+        );
+    }
+
+    // Centered sculpted vector trash can icon.
+    let cx = (rect.left + rect.right) * 0.5;
+    let cy = (rect.top + rect.bottom) * 0.5 + 1.5;
+    let icon_sz = (rect.right - rect.left) * 0.48;
+    draw_trash_icon(s, cx, cy, icon_sz, hot_drop, icon_color)?;
+
+    // Optional compact numeric badge in the top-right corner (only when count > 0).
+    if badge_count > 0 {
+        let text = if badge_count > 99 {
+            "99+".to_string()
+        } else {
+            badge_count.to_string()
+        };
+        let bh = 18.0;
+        let bw = if text.len() >= 3 {
+            28.0
+        } else if text.len() == 2 {
+            22.0
+        } else {
+            18.0
+        };
+        let bx = rect.right - bw - 3.0;
+        let by = rect.top + 3.0;
+        let br = Rect::from_xywh(bx, by, bw, bh);
+        let badge_bg = if hot_drop {
             ColorF {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: 0.22,
-            },
-            h,
-        );
-        s.fill_rounded_rect(
-            &RoundedRect::uniform(badge_r, badge_d * 0.5),
-            &s.create_solid_brush(badge_bg)?,
-        );
-
-        let icon_color = lerp(
-            ColorF {
-                r: 0.94,
-                g: 0.96,
-                b: 1.0,
-                a: 0.92,
-            },
-            ColorF {
-                r: 1.0,
-                g: 0.96,
-                b: 0.96,
-                a: 1.0,
-            },
-            h,
-        );
-        s.draw_text(
-            GLYPH_TRASH,
-            &self.glyph_fmt,
-            &badge_r,
-            &s.create_solid_brush(icon_color)?,
-        );
-
-        // Title & subtitle.
-        let text_x = badge_r.right + 10.0;
-        let text_w = (rect.right - 14.0 - text_x).max(40.0);
-        let title_r = Rect::from_xywh(text_x, rect.top + 9.0, text_w, 20.0);
-        let sub_r = Rect::from_xywh(text_x, rect.top + 30.0, text_w, 17.0);
-
-        let title = if h > 0.35 {
-            if drag_count > 1 {
-                format!("松手移入软回收站 ({drag_count} 项)")
-            } else {
-                "松手移入软回收站".to_string()
+                a: 0.94,
             }
         } else {
-            "拖至此处移入软回收站".to_string()
+            with_alpha(look.accent, 0.92)
         };
-        let sub = if h > 0.35 {
-            "支持 Ctrl+Z 撤销 · 绝不硬删"
+        let badge_fg = if hot_drop {
+            ColorF {
+                r: 0.68,
+                g: 0.10,
+                b: 0.18,
+                a: 1.0,
+            }
         } else {
-            "零硬删 · 可在总回收站还原"
+            ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98,
+            }
         };
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(br, bh * 0.5),
+            &s.create_solid_brush(badge_bg)?,
+        );
+        s.draw_text(&text, badge_fmt, &br, &s.create_solid_brush(badge_fg)?);
+    }
+    Ok(())
+}
 
-        let title_brush = s.create_solid_brush(ColorF {
-            r: 0.98,
-            g: 0.98,
-            b: 1.0,
-            a: 0.96,
-        })?;
-        let sub_brush = s.create_solid_brush(ColorF {
-            r: 0.88,
-            g: 0.90,
-            b: 0.95,
-            a: 0.72 + 0.16 * h,
-        })?;
-        s.draw_text(&title, &self.title_fmt, &title_r, &title_brush);
-        s.draw_text(sub, &self.sub_fmt, &sub_r, &sub_brush);
-        Ok(())
+/// Pure iconic floating drag-time trash tile renderer (zero text).
+pub struct TrashDockPill {
+    badge_fmt: TextFormat,
+}
+
+impl TrashDockPill {
+    pub fn new(locale: &str) -> Result<Self> {
+        let badge_fmt = TextFormat::with_locale(font_text(), 10.5, FontWeight(700), locale)?
+            .with_alignment(TextAlignment::Center)
+            .with_paragraph_alignment(ParagraphAlignment::Center)
+            .with_word_wrapping(WordWrapping::NoWrap);
+        Ok(Self { badge_fmt })
+    }
+
+    pub fn draw(
+        &self,
+        s: &DrawingSession<'_>,
+        width: f32,
+        height: f32,
+        look: &SoftBinLook,
+        hot: bool,
+        drag_count: usize,
+    ) -> Result<()> {
+        let badge = if hot && drag_count > 1 { drag_count } else { 0 };
+        draw_bin_tile(s, &self.badge_fmt, width, height, look, hot, false, badge)
     }
 }
 
-/// Interactive hit zone inside the persistent Soft Recycle Bin fence.
+/// Desktop-resident 84×84 DIP Master Recycle Bin tile renderer.
+pub struct MasterBinTile {
+    badge_fmt: TextFormat,
+}
+
+impl MasterBinTile {
+    pub fn new(locale: &str) -> Result<Self> {
+        let badge_fmt = TextFormat::with_locale(font_text(), 10.5, FontWeight(700), locale)?
+            .with_alignment(TextAlignment::Center)
+            .with_paragraph_alignment(ParagraphAlignment::Center)
+            .with_word_wrapping(WordWrapping::NoWrap);
+        Ok(Self { badge_fmt })
+    }
+
+    pub fn draw(
+        &self,
+        s: &DrawingSession<'_>,
+        width: f32,
+        height: f32,
+        look: &SoftBinLook,
+        hot_drop: bool,
+        pointer_hover: bool,
+        item_count: usize,
+    ) -> Result<()> {
+        draw_bin_tile(
+            s,
+            &self.badge_fmt,
+            width,
+            height,
+            look,
+            hot_drop,
+            pointer_hover,
+            item_count,
+        )
+    }
+}
+
+/// Interactive hit zone inside the expanded persistent Soft Recycle Bin fence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SoftBinHit {
     #[default]
@@ -289,7 +453,9 @@ pub fn soft_bin_content_height(row_count: usize) -> f32 {
     if row_count == 0 {
         return 0.0;
     }
-    LIST_PAD_DIP * 2.0 + row_count as f32 * ROW_HEIGHT_DIP + (row_count.saturating_sub(1)) as f32 * ROW_GAP_DIP
+    LIST_PAD_DIP * 2.0
+        + row_count as f32 * ROW_HEIGHT_DIP
+        + (row_count.saturating_sub(1)) as f32 * ROW_GAP_DIP
 }
 
 /// Viewport height (DIPs) available for the scrollable list above the pinned bottom bar.
@@ -314,7 +480,7 @@ fn point_in_rect(x: f32, y: f32, r: Rect) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-/// Direct2D drawer for the persistent Global Soft Recycle Bin fence body.
+/// Direct2D drawer for the expanded persistent Global Soft Recycle Bin fence body.
 pub struct SoftBinPanel {
     name_fmt: TextFormat,
     sub_fmt: TextFormat,
@@ -356,7 +522,6 @@ impl SoftBinPanel {
         let footer_top = (height - FOOTER_HEIGHT_DIP).max(0.0);
         let drop_h = data.drop_highlight.clamp(0.0, 1.0);
 
-        // Optional drag-over rose-tinted highlight frame around list area.
         if drop_h > 0.01 {
             let glow_r = Rect::new(4.0, 4.0, (width - 4.0).max(8.0), (footer_top - 4.0).max(8.0));
             s.fill_rounded_rect(
@@ -380,7 +545,6 @@ impl SoftBinPanel {
             );
         }
 
-        // Scrollable item rows or empty state.
         if data.rows.is_empty() {
             let cy = footer_top * 0.5;
             let icon_r = Rect::from_xywh((width - 36.0) * 0.5, (cy - 38.0).max(8.0), 36.0, 28.0);
@@ -427,7 +591,6 @@ impl SoftBinPanel {
                     );
                 }
 
-                // Selection indicator circle (left).
                 let chk_d = 16.0;
                 let chk_r = Rect::from_xywh(
                     r.left + 8.0,
@@ -459,7 +622,6 @@ impl SoftBinPanel {
                     );
                 }
 
-                // Item icon (28x28 DIP).
                 let icon_sz = 26.0;
                 let icon_r = Rect::from_xywh(
                     chk_r.right + 8.0,
@@ -481,7 +643,6 @@ impl SoftBinPanel {
                     );
                 }
 
-                // Name + subtitle.
                 let tx = icon_r.right + 8.0;
                 let tw = (r.right - 8.0 - tx).max(24.0);
                 let name_r = Rect::from_xywh(tx, r.top + 4.0, tw, 19.0);
@@ -501,7 +662,6 @@ impl SoftBinPanel {
             }
         }
 
-        // Pinned bottom bar separator + persistent action buttons (`还原选中` / `清空至备份`).
         let sep_r = Rect::from_xywh(8.0, footer_top, (width - 16.0).max(8.0), 1.0);
         s.fill_rounded_rect(
             &RoundedRect::uniform(sep_r, 0.5),
@@ -511,7 +671,6 @@ impl SoftBinPanel {
         let (restore_r, empty_r) = footer_button_rects(width, height);
         let btn_radius = if theme.liquid_glass { 15.0 } else { 6.0 };
 
-        // Left button: 还原选中 (enabled when selected_count > 0).
         let can_restore = data.selected_count > 0;
         let restore_hot = can_restore && data.hover == SoftBinHit::RestoreBtn;
         let restore_bg = if can_restore {
@@ -547,7 +706,6 @@ impl SoftBinPanel {
             &s.create_solid_brush(restore_ink)?,
         );
 
-        // Right button: 清空至备份 (enabled when !rows.is_empty()).
         let can_empty = !data.rows.is_empty();
         let empty_hot = can_empty && data.hover == SoftBinHit::EmptyBtn;
         let empty_bg = if can_empty {
@@ -602,13 +760,10 @@ mod tests {
 
     #[test]
     fn hit_test_distinguishes_rows_and_footer_buttons() {
-        // Fence 280x300 DIP, 3 rows, scroll=0.
         assert_eq!(soft_bin_hit_test(60.0, 20.0, 280.0, 300.0, 3, 0.0), SoftBinHit::Item(0));
         assert_eq!(soft_bin_hit_test(60.0, 65.0, 280.0, 300.0, 3, 0.0), SoftBinHit::Item(1));
         assert_eq!(soft_bin_hit_test(60.0, 120.0, 280.0, 300.0, 3, 0.0), SoftBinHit::Item(2));
-        // Below rows in list area -> None.
         assert_eq!(soft_bin_hit_test(60.0, 210.0, 280.0, 300.0, 3, 0.0), SoftBinHit::None);
-        // Bottom bar left -> RestoreBtn, right -> EmptyBtn.
         assert_eq!(soft_bin_hit_test(50.0, 275.0, 280.0, 300.0, 3, 0.0), SoftBinHit::RestoreBtn);
         assert_eq!(soft_bin_hit_test(220.0, 275.0, 280.0, 300.0, 3, 0.0), SoftBinHit::EmptyBtn);
     }

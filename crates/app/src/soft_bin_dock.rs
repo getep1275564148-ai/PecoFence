@@ -1,11 +1,12 @@
-//! Floating drag-time Liquid Glass trash dock (`PecoFence.SoftBinDock`).
+//! Zero-latency floating drag-time Liquid Glass trash dock (`PecoFence.SoftBinDock`).
 //!
-//! Appears centered near the bottom of the active monitor ONLY while icons or files are being
-//! dragged (`shadow::set_drag(DRAG_OURS | DRAG_FOREIGN, true)`), and hides automatically when
-//! the drag ends or is cancelled with Esc. Moving or resizing a fence window never triggers it.
-//!
-//! Dropping onto the pill routes straight into `Command::SoftBinTrash`, sharing the exact same
-//! `SoftBinStore` as the persistent Global Soft Recycle Bin fence ("two entries, one store").
+//! - Appears centered near the bottom of the active monitor ONLY while dragging icons/files
+//!   (`shadow::set_drag`), never when dragging/resizing a fence window.
+//! - Pure 76×76 DIP iconic Liquid Glass squircle + sculpted vector trash icon (zero clutter text).
+//! - Uses DWM `Windows.UI.Composition` GPU animations (`fade_to` / `scale_to`) + synchronous
+//!   frame-0 redraw in `drag_enter`/`drag_leave` so hover-red response is < 1 ms with zero
+//!   `WM_TIMER` starvation during Windows' modal `DoDragDrop` loop.
+//! - Syncs its glass appearance live from「设置 › 栅栏 › 外观」of the「软回收站」fence.
 
 use crate::commands::{Command, CommandQueue};
 use crate::fence_window::FenceContext;
@@ -16,21 +17,18 @@ use pecofence_platform::window::{
     self, ClassOptions, Window, WindowBuilder, WindowClass, style,
 };
 use pecofence_platform::{HWND, monitors, msg};
-use pecofence_render::motion::{self, Curve, Motion, Tween};
-use pecofence_render::soft_bin_ui::{DOCK_HEIGHT_DIP, DOCK_WIDTH_DIP, TrashDockPill};
+use pecofence_render::motion::{self, Curve, Motion};
+use pecofence_render::soft_bin_ui::{DOCK_SIZE_DIP, SoftBinLook, TrashDockPill};
 use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
 use windows_core::Result;
 
 pub const SOFT_BIN_DOCK_CLASS: &str = "PecoFence.SoftBinDock";
 
-/// Custom message posted from `shadow::set_drag` when icon/file drag state toggles.
+/// Posted from `shadow::set_drag` when icon/file drag state toggles.
 const WM_DOCK_DRAG: u32 = msg::WM_APP + 77;
-/// Animation timer for smooth fade-in/out and hover glow interpolation.
-const TIMER_ANIM: usize = 1;
 /// Bottom margin above taskbar work-area edge in DIPs.
 const BOTTOM_MARGIN_DIP: f32 = 24.0;
 
@@ -59,53 +57,68 @@ struct DockView {
     pill: TrashDockPill,
     root: ContainerVisual,
     motion: Rc<Motion>,
+    look: SoftBinLook,
     dpi: u32,
-    width_dip: f32,
-    height_dip: f32,
+    size_dip: f32,
+    size_px: i32,
     visible: bool,
-    fade: Option<Tween>,
-    hover_tween: Option<Tween>,
-    hover_val: f32,
+    hot: bool,
     drag_count: usize,
 }
 
 impl DockView {
     fn draw(&mut self) -> bool {
-        let now = Instant::now();
-        let hover = self
-            .hover_tween
-            .map_or(self.hover_val, |t| t.value_at(now));
-        let (w, h, count) = (self.width_dip, self.height_dip, self.drag_count);
+        let (sz, look, hot, count) = (self.size_dip, self.look, self.hot, self.drag_count);
         let drawn = |v: &Self| {
-            v.panel.draw(v.dpi, |s, _, _| v.pill.draw(s, w, h, hover, count))
+            v.panel
+                .draw(v.dpi, |s, _, _| v.pill.draw(s, sz, sz, &look, hot, count))
         };
         let ok = !matches!(drawn(self), Ok(false));
         ok || (self.panel.recreate(&self.stack).is_ok() && !matches!(drawn(self), Ok(false)))
     }
 
-    fn set_hover(&mut self, hwnd: HWND, hot: bool, count: usize) {
-        let now = Instant::now();
-        let cur = self
-            .hover_tween
-            .map_or(self.hover_val, |t| t.value_at(now));
+    /// Synchronous frame-0 hover state change + DWM GPU scale pop (zero WM_TIMER lag!).
+    fn set_hot(&mut self, hot: bool, count: usize) {
+        if self.hot == hot && self.drag_count == count {
+            return;
+        }
+        self.hot = hot;
         self.drag_count = count;
-        let to = if hot { 1.0 } else { 0.0 };
-        self.hover_val = to;
-        self.hover_tween = Some(self.motion.tween(cur, to, motion::FASTER, Curve::Decelerate, now));
         self.draw();
-        window::set_timer(hwnd, TIMER_ANIM, 16);
+        let center = self.size_px as f32 * 0.5;
+        self.motion.set_center(&self.root, center, center);
+        let target_scale = if hot { 1.10 } else { 1.0 };
+        let _ = self
+            .motion
+            .scale_to(&self.root, target_scale, motion::FASTER, Curve::Decelerate);
     }
 
-    fn start_fade(&mut self, hwnd: HWND, to: f32) {
-        let now = Instant::now();
-        let from = self.fade.map_or(if to > 0.5 { 0.0 } else { 1.0 }, |t| t.value_at(now));
-        let dur = if to > 0.5 {
-            motion::FASTER
-        } else {
-            motion::FAST
-        };
-        self.fade = Some(self.motion.tween(from, to, dur, Curve::Linear, now));
-        window::set_timer(hwnd, TIMER_ANIM, 16);
+    fn show_for_drag(&mut self, hwnd: HWND) {
+        self.visible = true;
+        self.hot = false;
+        self.drag_count = 0;
+        self.place_on_cursor_monitor(hwnd);
+        self.draw();
+        let center = self.size_px as f32 * 0.5;
+        self.motion.set_center(&self.root, center, center);
+        self.root.set_opacity(0.0);
+        self.motion.set_scale(&self.root, 0.84);
+        show_hwnd_no_activate(hwnd);
+        let _ = self
+            .motion
+            .fade_to(&self.root, 1.0, motion::FASTER, Curve::Decelerate);
+        let _ = self
+            .motion
+            .scale_to(&self.root, 1.0, motion::FASTER, Curve::Decelerate);
+    }
+
+    fn hide_immediately(&mut self, hwnd: HWND) {
+        self.visible = false;
+        self.hot = false;
+        self.drag_count = 0;
+        self.root.set_opacity(0.0);
+        self.motion.set_scale(&self.root, 1.0);
+        hide_hwnd(hwnd);
     }
 
     fn place_on_cursor_monitor(&mut self, hwnd: HWND) {
@@ -115,20 +128,19 @@ impl DockView {
         };
         let dpi = mon.dpi.max(96);
         let scale = dpi as f32 / 96.0;
-        let w = (DOCK_WIDTH_DIP * scale).ceil() as i32;
-        let h = (DOCK_HEIGHT_DIP * scale).ceil() as i32;
+        let sz = (DOCK_SIZE_DIP * scale).ceil() as i32;
         let margin = (BOTTOM_MARGIN_DIP * scale).round() as i32;
         let work = mon.work_area;
-        let x = work.left + ((work.right - work.left - w) / 2).max(0);
-        let y = (work.bottom - h - margin).max(work.top);
+        let x = work.left + ((work.right - work.left - sz) / 2).max(0);
+        let y = (work.bottom - sz - margin).max(work.top);
 
-        if dpi != self.dpi {
+        if dpi != self.dpi || sz != self.size_px {
             self.dpi = dpi;
-            let _ = self.panel.resize(w, h);
+            self.size_px = sz;
+            let _ = self.panel.resize(sz, sz);
         }
-        self.width_dip = w as f32 / scale;
-        self.height_dip = h as f32 / scale;
-        set_bounds_topmost_no_activate(hwnd, x, y, w, h);
+        self.size_dip = sz as f32 / scale;
+        set_bounds_topmost_no_activate(hwnd, x, y, sz, sz);
     }
 }
 
@@ -165,7 +177,9 @@ fn show_hwnd_no_activate(hwnd: HWND) {
     ) -> i32);
     const SW_SHOWNOACTIVATE: i32 = 4;
     // SAFETY: valid HWND.
-    unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }
+    unsafe {
+        ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+    }
 }
 
 fn hide_hwnd(hwnd: HWND) {
@@ -175,7 +189,9 @@ fn hide_hwnd(hwnd: HWND) {
     ) -> i32);
     const SW_HIDE: i32 = 0;
     // SAFETY: valid HWND.
-    unsafe { ShowWindow(hwnd.0, SW_HIDE); }
+    unsafe {
+        ShowWindow(hwnd.0, SW_HIDE);
+    }
 }
 
 struct DockDropHandler {
@@ -186,7 +202,7 @@ struct DockDropHandler {
 }
 
 impl DockDropHandler {
-    fn extract_external_paths(data: &IDataObject) -> Vec<PathBuf> {
+    pub(crate) fn extract_external_paths(data: &IDataObject) -> Vec<PathBuf> {
         let mut paths = dragdrop::hdrop_paths(data);
         let desktop_shell = dragdrop::is_desktop_shell_drag(data);
         if paths.is_empty() && desktop_shell {
@@ -225,7 +241,7 @@ impl DropHandler for DockDropHandler {
         };
         self.accepts = count > 0;
         if let Some(shared) = self.view.borrow().as_ref() {
-            shared.borrow_mut().set_hover(self.hwnd, self.accepts, count);
+            shared.borrow_mut().set_hot(self.accepts, count);
         }
         if self.accepts {
             dragdrop::resolve(DropEffect::Move, allowed)
@@ -245,7 +261,7 @@ impl DropHandler for DockDropHandler {
     fn drag_leave(&mut self) {
         self.accepts = false;
         if let Some(shared) = self.view.borrow().as_ref() {
-            shared.borrow_mut().set_hover(self.hwnd, false, 0);
+            shared.borrow_mut().set_hot(false, 0);
         }
     }
 
@@ -259,10 +275,7 @@ impl DropHandler for DockDropHandler {
         let accepted = self.accepts;
         self.accepts = false;
         if let Some(shared) = self.view.borrow().as_ref() {
-            let mut v = shared.borrow_mut();
-            v.set_hover(self.hwnd, false, 0);
-            v.visible = false;
-            v.start_fade(self.hwnd, 0.0);
+            shared.borrow_mut().hide_immediately(self.hwnd);
         }
         if !accepted {
             return DropEffect::None;
@@ -295,18 +308,18 @@ pub struct SoftBinDock {
     // Declared before `window` so RevokeDragDrop runs while HWND is still alive.
     _drop_target: Option<DropTargetRegistration>,
     window: Window,
+    view: Rc<RefCell<Option<Rc<RefCell<DockView>>>>>,
     _target: DesktopWindowTarget,
     _class: WindowClass,
 }
 
 impl SoftBinDock {
-    pub fn new(ctx: &FenceContext) -> Result<Self> {
+    pub fn new(ctx: &FenceContext, look: SoftBinLook) -> Result<Self> {
         let mon = monitors::query(monitors::monitor_from_point(0, 0))
             .ok_or_else(windows_core::Error::empty)?;
         let dpi = mon.dpi.max(96);
         let scale = dpi as f32 / 96.0;
-        let w = (DOCK_WIDTH_DIP * scale).ceil() as i32;
-        let h = (DOCK_HEIGHT_DIP * scale).ceil() as i32;
+        let sz = (DOCK_SIZE_DIP * scale).ceil() as i32;
 
         let pill = TrashDockPill::new(crate::notice::locale())?;
         let class = WindowClass::register(SOFT_BIN_DOCK_CLASS, ClassOptions::default())?;
@@ -314,7 +327,7 @@ impl SoftBinDock {
         let handler_view = view.clone();
 
         let window = WindowBuilder::new(&class)
-            .title("软回收站投放区")
+            .title("软回收站")
             .style(style::POPUP)
             .ex_style(
                 style::EX_TOPMOST
@@ -322,7 +335,7 @@ impl SoftBinDock {
                     | style::EX_NOACTIVATE
                     | style::EX_NOREDIRECTIONBITMAP,
             )
-            .bounds(0, 0, w, h)
+            .bounds(0, 0, sz, sz)
             .create(Box::new(move |hwnd, m, wparam, _lparam| {
                 let shared = handler_view.borrow().clone()?;
                 handle_msg(hwnd, m, wparam, &shared)
@@ -333,7 +346,7 @@ impl SoftBinDock {
         let root = ctx.stack.compositor.create_container_visual();
         target.set_root(&root);
         let mut panel = Panel::new(&ctx.stack)?;
-        panel.resize(w, h)?;
+        panel.resize(sz, sz)?;
         root.children().insert_at_top(&panel.visual);
         root.set_opacity(0.0);
 
@@ -343,13 +356,12 @@ impl SoftBinDock {
             pill,
             root,
             motion: ctx.motion.clone(),
+            look,
             dpi,
-            width_dip: w as f32 / scale,
-            height_dip: h as f32 / scale,
+            size_dip: sz as f32 / scale,
+            size_px: sz,
             visible: false,
-            fade: None,
-            hover_tween: None,
-            hover_val: 0.0,
+            hot: false,
             drag_count: 0,
         }));
         shared.borrow_mut().draw();
@@ -368,13 +380,25 @@ impl SoftBinDock {
         .ok();
 
         DOCK_HWND.with(|slot| slot.set(hwnd.0 as isize));
-        tracing::info!(w, h, dpi, "soft bin floating trash dock ready");
+        tracing::info!(sz, dpi, "soft bin zero-latency icon dock ready");
         Ok(Self {
             _drop_target: drop_target,
             window,
+            view,
             _target: target,
             _class: class,
         })
+    }
+
+    /// Updates the floating trash icon's Liquid Glass look live from fence appearance settings.
+    pub fn set_look(&self, look: SoftBinLook) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            let mut v = shared.borrow_mut();
+            v.look = look;
+            if v.visible {
+                v.draw();
+            }
+        }
     }
 }
 
@@ -403,50 +427,10 @@ fn handle_msg(
             let mut v = shared.borrow_mut();
             if active {
                 if !v.visible {
-                    v.visible = true;
-                    v.hover_val = 0.0;
-                    v.hover_tween = None;
-                    v.drag_count = 0;
-                    v.place_on_cursor_monitor(hwnd);
-                    v.draw();
-                    show_hwnd_no_activate(hwnd);
-                    v.start_fade(hwnd, 1.0);
+                    v.show_for_drag(hwnd);
                 }
             } else if v.visible {
-                v.visible = false;
-                v.hover_val = 0.0;
-                v.hover_tween = None;
-                v.start_fade(hwnd, 0.0);
-            }
-            Some(0)
-        }
-        msg::WM_TIMER if wparam == TIMER_ANIM => {
-            let now = Instant::now();
-            let mut v = shared.borrow_mut();
-            let mut keep_running = false;
-            if let Some(fade) = v.fade {
-                let alpha = fade.value_at(now);
-                v.root.set_opacity(alpha);
-                if fade.is_done(now) {
-                    v.fade = None;
-                    if !v.visible && alpha <= 0.01 {
-                        hide_hwnd(hwnd);
-                    }
-                } else {
-                    keep_running = true;
-                }
-            }
-            if let Some(ht) = v.hover_tween {
-                v.draw();
-                if ht.is_done(now) {
-                    v.hover_val = ht.target();
-                    v.hover_tween = None;
-                } else {
-                    keep_running = true;
-                }
-            }
-            if !keep_running {
-                window::kill_timer(hwnd, TIMER_ANIM);
+                v.hide_immediately(hwnd);
             }
             Some(0)
         }

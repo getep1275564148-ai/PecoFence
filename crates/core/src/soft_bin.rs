@@ -80,6 +80,9 @@ pub struct SoftBinManifest {
     pub version: u32,
     #[serde(default)]
     pub entries: Vec<SoftBinEntry>,
+    /// Saved screen coordinates `[x, y]` of the desktop 84x84 Master Recycle Bin tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_pos: Option<[i32; 2]>,
 }
 
 impl Default for SoftBinManifest {
@@ -87,6 +90,7 @@ impl Default for SoftBinManifest {
         Self {
             version: 1,
             entries: Vec::new(),
+            tile_pos: None,
         }
     }
 }
@@ -182,6 +186,15 @@ impl SoftBinStore {
 
     pub fn quota(&self) -> SoftBinQuota {
         self.quota
+    }
+
+    pub fn tile_pos(&self) -> Option<[i32; 2]> {
+        self.manifest.tile_pos
+    }
+
+    pub fn set_tile_pos(&mut self, x: i32, y: i32) {
+        self.manifest.tile_pos = Some([x, y]);
+        let _ = self.save();
     }
 
     /// Removes manifest records whose backing files are no longer on disk. Returns whether the

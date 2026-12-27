@@ -436,6 +436,9 @@ impl App {
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.set_quick_hide_excluded(w.hwnd(), f.exclude_from_quick_hide);
         }
+        if f.tool == Some(pecofence_core::FenceTool::SoftBin) {
+            self.sync_soft_bin_appearance();
+        }
     }
 
     /// Pushes every persisted per-fence view flag (icon size, auto height, lock/appearance,

@@ -1,21 +1,20 @@
-//! App-side orchestration for PoC-2 Dual-Layer Soft Recycle Bin:
-//! - Single `SoftBinStore` backing both the floating drag-time trash dock and the persistent
-//!   Global Soft Recycle Bin fence (`FenceTool::SoftBin`).
-//! - Zero hard-delete, `Ctrl+Z` undo, collision-free restore back to original fence, and
-//!   timestamped backup folder archiving.
+//! App-side orchestration for PoC-2.5 Dual-Layer Soft Recycle Bin:
+//! - Single `SoftBinStore` backing the zero-latency floating drag-time trash icon, the desktop
+//!   84×84 Master Recycle Bin tile, and the expanded Global Soft Recycle Bin panel (`FenceTool::SoftBin`).
+//! - Live appearance customization synced directly from「设置 › 栅栏 › 外观」.
+//! - In-app Liquid Glass `Ctrl+Z` undo toast on every trash drop.
 
 use super::*;
 use crate::fence_window::{SoftBinRowView, SoftBinView};
 use pecofence_core::soft_bin::{SoftBinStore, TrashRequest, format_bytes};
-use pecofence_core::{FenceTool, ItemId};
+use pecofence_core::{FenceMaterial, FenceTool, GlassTone, ItemId};
+use pecofence_platform::monitors;
+use pecofence_render::ColorF;
+use pecofence_render::soft_bin_ui::SoftBinLook;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Opens the persistent Soft Recycle Bin store.
-///
-/// Manifest lives beside `config.json` (portable-friendly), while stored items and backups live
-/// under `%LOCALAPPDATA%\PecoFence\soft-bin\` (same C: volume as Desktop so same-volume moves
-/// are O(1) zero-copy `MoveFileEx`). Falls back beside `config.json` if LocalAppData is missing.
 pub(super) fn open_soft_bin_store(config_path: &Path) -> SoftBinStore {
     let cfg_dir = config_path
         .parent()
@@ -32,14 +31,11 @@ pub(super) fn open_soft_bin_store(config_path: &Path) -> SoftBinStore {
     store
 }
 
-/// Formats local current timestamp as `YYYYMMDD-HHmm` using Windows local system time.
 fn local_backup_stamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Offset to Asia/Shanghai or system local offset via `fileinfo`? Use Windows GetLocalTime
-    // directly for exact local wall-clock timestamp with zero external dependencies.
     #[repr(C)]
     #[derive(Default)]
     struct SystemTimeWin {
@@ -54,7 +50,7 @@ fn local_backup_stamp() -> String {
     }
     windows_core::link!("kernel32.dll" "system" fn GetLocalTime(lp: *mut SystemTimeWin));
     let mut st = SystemTimeWin::default();
-    // SAFETY: `GetLocalTime` writes into a valid `SYSTEMTIME` struct.
+    // SAFETY: valid SYSTEMTIME struct pointer.
     unsafe { GetLocalTime(&mut st) };
     if st.year >= 2000 {
         format!(
@@ -66,7 +62,6 @@ fn local_backup_stamp() -> String {
     }
 }
 
-/// Queries available free bytes on the volume holding `dir` for the 5% free-space quota cap.
 fn volume_free_bytes(dir: &Path) -> Option<u64> {
     windows_core::link!("kernel32.dll" "system" fn GetDiskFreeSpaceExW(
         dir: *const u16,
@@ -99,14 +94,152 @@ fn volume_free_bytes(dir: &Path) -> Option<u64> {
 }
 
 impl App {
-    /// Initializes the floating drag-time Liquid Glass trash dock once.
-    pub(super) fn ensure_soft_bin_dock(&mut self) {
-        if self.soft_bin_dock.is_some() {
-            return;
+    /// Computes the customized Liquid Glass / Frosted visual look for both the 84×84 desktop
+    /// Master Recycle Bin tile and the 76×76 floating drag trash icon from the「软回收站」fence's
+    ///「设置 › 栅栏 › 外观」override (falling back to global theme settings).
+    pub(super) fn compute_soft_bin_look(&self) -> SoftBinLook {
+        let theme = self.ctx.theme.borrow();
+        let fence = self
+            .state
+            .fences()
+            .iter()
+            .find(|f| f.tool == Some(FenceTool::SoftBin));
+        let ov = fence.and_then(|f| f.appearance.as_ref());
+
+        let tone = ov.and_then(|a| a.glass_tone).unwrap_or(GlassTone::Auto);
+        let dark_base = match tone {
+            GlassTone::Dark => true,
+            GlassTone::Light => false,
+            GlassTone::Clear | GlassTone::Auto => theme.text_primary.r > 0.5,
+        };
+        let mat = ov.and_then(|a| a.material);
+        let opacity_scale = ov.and_then(|a| a.opacity).unwrap_or(1.0).clamp(0.15, 1.5);
+        let base_alpha = match (tone, mat) {
+            (GlassTone::Clear, _) => 0.36,
+            (_, Some(FenceMaterial::Acrylic)) => 0.84,
+            (_, Some(FenceMaterial::Fluent)) => 0.88,
+            (_, Some(FenceMaterial::Frosted)) => 0.76,
+            _ => 0.68,
+        };
+        let alpha = (base_alpha * opacity_scale).clamp(0.22, 0.94);
+
+        let mut bg = if dark_base {
+            ColorF {
+                r: 0.08,
+                g: 0.10,
+                b: 0.15,
+                a: alpha,
+            }
+        } else {
+            ColorF {
+                r: 0.94,
+                g: 0.96,
+                b: 0.99,
+                a: alpha,
+            }
+        };
+        // Blend optional per-fence tint color (「色调」in「设置 › 栅栏 › 外观」).
+        if let Some([r, g, b]) = ov.and_then(|a| a.color_rgb) {
+            let mix = 0.42;
+            bg.r = bg.r * (1.0 - mix) + (f32::from(r) / 255.0) * mix;
+            bg.g = bg.g * (1.0 - mix) + (f32::from(g) / 255.0) * mix;
+            bg.b = bg.b * (1.0 - mix) + (f32::from(b) / 255.0) * mix;
         }
-        match crate::soft_bin_dock::SoftBinDock::new(&self.ctx) {
-            Ok(dock) => self.soft_bin_dock = Some(dock),
-            Err(e) => tracing::warn!(error = %e, "soft bin dock could not be created"),
+
+        let rim_strength = ov
+            .and_then(|a| a.glass_rim)
+            .map(|r| r.clamp(0.0, 1.5))
+            .unwrap_or(0.28);
+        let rim_width = if rim_strength <= 0.01 {
+            0.0
+        } else {
+            (0.9 + rim_strength * 0.45).clamp(0.8, 1.5)
+        };
+        let rim = if dark_base {
+            ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.14 + rim_strength * 0.42).clamp(0.0, 0.78),
+            }
+        } else {
+            ColorF {
+                r: 0.12,
+                g: 0.16,
+                b: 0.24,
+                a: (0.12 + rim_strength * 0.34).clamp(0.0, 0.65),
+            }
+        };
+
+        let icon = if dark_base {
+            ColorF {
+                r: 0.96,
+                g: 0.97,
+                b: 1.0,
+                a: 0.94,
+            }
+        } else {
+            ColorF {
+                r: 0.12,
+                g: 0.15,
+                b: 0.22,
+                a: 0.92,
+            }
+        };
+
+        let sheen_a = match mat {
+            Some(FenceMaterial::Fluent) => 0.03,
+            Some(FenceMaterial::Acrylic) => 0.06,
+            _ => if dark_base { 0.10 } else { 0.22 },
+        };
+        let corner_radius = ov
+            .and_then(|a| a.corner_radius)
+            .map(|r| (f32::from(r) * 1.25).clamp(6.0, 34.0))
+            .unwrap_or(22.0);
+
+        SoftBinLook {
+            bg,
+            sheen: ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: sheen_a,
+            },
+            rim,
+            rim_width,
+            icon,
+            accent: theme.accent,
+            corner_radius,
+        }
+    }
+
+    /// Pushes the customized SoftBin look live to both the floating drag dock and desktop tile.
+    pub(super) fn sync_soft_bin_appearance(&self) {
+        let look = self.compute_soft_bin_look();
+        if let Some(dock) = &self.soft_bin_dock {
+            dock.set_look(look);
+        }
+        if let Some(tile) = &self.soft_bin_tile {
+            tile.set_look(look);
+        }
+    }
+
+    /// Initializes the floating drag-time trash dock and the desktop 84×84 Master Recycle Bin tile.
+    pub(super) fn ensure_soft_bin_dock(&mut self) {
+        let look = self.compute_soft_bin_look();
+        if self.soft_bin_dock.is_none() {
+            match crate::soft_bin_dock::SoftBinDock::new(&self.ctx, look) {
+                Ok(dock) => self.soft_bin_dock = Some(dock),
+                Err(e) => tracing::warn!(error = %e, "soft bin dock could not be created"),
+            }
+        }
+        if self.soft_bin_tile.is_none() {
+            let saved_pos = self.soft_bin.tile_pos();
+            let count = self.soft_bin.entries().len();
+            match crate::soft_bin_tile::SoftBinTile::new(&self.ctx, saved_pos, look, count) {
+                Ok(tile) => self.soft_bin_tile = Some(tile),
+                Err(e) => tracing::warn!(error = %e, "desktop master soft bin tile failed"),
+            }
         }
     }
 
@@ -159,8 +292,11 @@ impl App {
         }
     }
 
-    /// Refreshes every open fence window currently showing `FenceTool::SoftBin`.
+    /// Refreshes every open SoftBin fence window AND updates the 84×84 Master Tile count badge.
     pub(super) fn refresh_soft_bin_views(&self) {
+        if let Some(tile) = &self.soft_bin_tile {
+            tile.set_count(self.soft_bin.entries().len());
+        }
         let ids: Vec<FenceId> = self
             .state
             .fences()
@@ -179,7 +315,7 @@ impl App {
         }
     }
 
-    /// Moves files/icons into the soft recycle bin (zero hard-delete, `Ctrl+Z` undoable).
+    /// Moves files/icons into the soft recycle bin (zero hard-delete, instant in-app Ctrl+Z toast).
     pub(super) fn soft_bin_trash(
         &mut self,
         paths: Vec<PathBuf>,
@@ -218,11 +354,7 @@ impl App {
         for p in paths {
             let key = p.to_string_lossy().to_lowercase();
             if seen.insert(key) {
-                let owner = from_fence.or_else(|| {
-                    self.state
-                        .item_by_path(&p)
-                        .and_then(fence_of_item)
-                });
+                let owner = from_fence.or_else(|| self.state.item_by_path(&p).and_then(fence_of_item));
                 requests.push(TrashRequest {
                     path: p,
                     from_fence: owner,
@@ -237,17 +369,16 @@ impl App {
         let free = volume_free_bytes(self.soft_bin.store_root());
         let stamp = local_backup_stamp();
         let outcome = self.soft_bin.soft_delete(&requests, free, &stamp);
-        if !outcome.errors.is_empty() {
-            for (path, err) in &outcome.errors {
-                tracing::warn!(path = %path.display(), error = %err, "soft bin trash skipped item");
-            }
+        for (path, err) in &outcome.errors {
+            tracing::warn!(path = %path.display(), error = %err, "soft bin trash skipped item");
         }
         if outcome.added.is_empty() {
             return;
         }
         let ids: Vec<uuid::Uuid> = outcome.added.iter().map(|e| e.id).collect();
         let count = ids.len();
-        self.push_undo(undo::UndoStep::SoftBinTrash { ids });
+        let batch_id = undo::next_soft_bin_batch_id();
+        self.push_undo(undo::UndoStep::SoftBinTrash { batch_id, ids });
 
         let report = self.sync_desktop_if_available("soft bin trash");
         if report.changed() {
@@ -256,16 +387,12 @@ impl App {
         self.refresh_soft_bin_views();
         self.schedule_save();
 
-        let msg = if outcome.evicted_to_backup.is_empty() {
-            format!("已移入软回收站（{count} 项）· Ctrl+Z 可撤销")
-        } else {
-            format!(
-                "已移入软回收站（{count} 项），{} 项超配额已自动归入备份",
-                outcome.evicted_to_backup.len()
-            )
-        };
-        tracing::info!(count, evicted = outcome.evicted_to_backup.len(), "soft bin trashed items");
-        self.toast(msg);
+        tracing::info!(
+            count,
+            evicted = outcome.evicted_to_backup.len(),
+            "soft bin trashed items"
+        );
+        self.offer_undo_soft_bin(batch_id, count, outcome.evicted_to_backup.len());
     }
 
     /// Restores the given soft-bin entry IDs back to their original paths and fences.
@@ -299,7 +426,6 @@ impl App {
         self.schedule_save();
         let count = outcome.restored.len();
         tracing::info!(count, "soft bin restored items");
-        self.toast(format!("已从软回收站还原 {count} 项"));
         count
     }
 
@@ -332,6 +458,108 @@ impl App {
         super::portals::open_folder_in_explorer(dir);
     }
 
+    /// Computes a neat panel rect right beside the 84×84 Master Tile (clamped to work area).
+    fn panel_rect_beside_tile(anchor: RECT) -> RECT {
+        let cx = (anchor.left + anchor.right) / 2;
+        let cy = (anchor.top + anchor.bottom) / 2;
+        let (work, scale) = monitors::query(monitors::monitor_from_point(cx, cy))
+            .map(|m| (m.work_area, m.dpi.max(96) as f32 / 96.0))
+            .unwrap_or((
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040,
+                },
+                1.0,
+            ));
+        let w = (290.0 * scale).round() as i32;
+        let h = (310.0 * scale).round() as i32;
+        let gap = (12.0 * scale).round() as i32;
+
+        // Prefer opening directly above the tile when near bottom edge; else to the left.
+        let (x, y) = if anchor.top - gap - h >= work.top {
+            let x = (anchor.right - w).clamp(work.left, (work.right - w).max(work.left));
+            (x, anchor.top - gap - h)
+        } else if anchor.left - gap - w >= work.left {
+            let y = anchor.top.clamp(work.top, (work.bottom - h).max(work.top));
+            (anchor.left - gap - w, y)
+        } else {
+            let x = (anchor.right + gap).clamp(work.left, (work.right - w).max(work.left));
+            let y = anchor.top.clamp(work.top, (work.bottom - h).max(work.top));
+            (x, y)
+        };
+        RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        }
+    }
+
+    /// Toggles the expanded Liquid Glass「软回收站」panel right beside the 84×84 Master Tile.
+    pub(super) fn toggle_master_soft_bin(&mut self, anchor: RECT) {
+        if let Some(existing) = self
+            .state
+            .fences()
+            .iter()
+            .find(|f| f.tool == Some(FenceTool::SoftBin))
+            .map(|f| f.id)
+        {
+            let host = self.state.host_of(existing);
+            if let Some(w) = self.fences.get(&host) {
+                if w.is_visible() {
+                    w.hide_panel();
+                    return;
+                }
+                let r = Self::panel_rect_beside_tile(anchor);
+                w.set_bounds(r);
+                w.show(true);
+                self.queue.push(Command::RaiseFence(w.hwnd()));
+            }
+            self.refresh_soft_bin_views();
+            self.sync_soft_bin_appearance();
+            return;
+        }
+        let r = Self::panel_rect_beside_tile(anchor);
+        self.create_tool_fence(tools::NewTool::SoftBin, Some("软回收站"), Some(r), r.left, r.top);
+        self.refresh_soft_bin_views();
+        self.sync_soft_bin_appearance();
+    }
+
+    /// Ensures a「软回收站」fence exists (so it appears in「设置 › 栅栏 › 外观」) and opens Settings.
+    pub(super) fn open_soft_bin_appearance(&mut self) {
+        let has_fence = self
+            .state
+            .fences()
+            .iter()
+            .any(|f| f.tool == Some(FenceTool::SoftBin));
+        if !has_fence {
+            let anchor = self
+                .soft_bin_tile
+                .as_ref()
+                .map(|t| t.rect())
+                .unwrap_or(RECT {
+                    left: 1600,
+                    top: 900,
+                    right: 1684,
+                    bottom: 984,
+                });
+            let r = Self::panel_rect_beside_tile(anchor);
+            self.create_tool_fence(
+                tools::NewTool::SoftBin,
+                Some("软回收站"),
+                Some(r),
+                r.left,
+                r.top,
+            );
+            self.refresh_soft_bin_views();
+            self.sync_soft_bin_appearance();
+        }
+        self.push_settings_state();
+        self.open_settings_page("fences", None);
+    }
+
     /// Creates or brings forward the persistent Global Soft Recycle Bin fence (`FenceTool::SoftBin`).
     pub(super) fn create_or_focus_soft_bin_fence(&mut self, x: i32, y: i32) {
         if let Some(existing) = self
@@ -343,13 +571,15 @@ impl App {
         {
             let host = self.state.host_of(existing);
             if let Some(w) = self.fences.get(&host) {
-                w.show(false);
+                w.show(true);
                 self.queue.push(Command::RaiseFence(w.hwnd()));
             }
             self.refresh_soft_bin_views();
+            self.sync_soft_bin_appearance();
             return;
         }
         self.create_tool_fence(tools::NewTool::SoftBin, Some("软回收站"), None, x, y);
         self.refresh_soft_bin_views();
+        self.sync_soft_bin_appearance();
     }
 }

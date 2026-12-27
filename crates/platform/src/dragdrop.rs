@@ -652,7 +652,7 @@ fn ida_is_from_desktop(b: &[u8]) -> bool {
 /// Extracts real filesystem paths from a desktop-origin `Shell IDList Array` (`CIDA`).
 /// Virtual namespace items (This PC, Recycle Bin, Control Panel) have no filesystem path and
 /// are skipped. Used when Explorer omits `CF_HDROP` for a mixed desktop selection.
-pub fn desktop_ida_paths(data: &IDataObject) -> Vec<PathBuf> {
+pub fn desktop_ida_paths(data: &IDataObject) -> Vec<std::path::PathBuf> {
     windows_core::link!("shell32.dll" "system" fn SHGetNameFromIDList(
         pidl: *const ITEMIDLIST,
         sigdnname: SIGDN,
@@ -695,7 +695,7 @@ pub fn desktop_ida_paths(data: &IDataObject) -> Vec<PathBuf> {
             let path = unsafe { raw.to_string() }.ok();
             unsafe { CoTaskMemFree(raw.0.cast()) };
             if let Some(p) = path.filter(|s| !s.is_empty()) {
-                out.push(PathBuf::from(p));
+                out.push(std::path::PathBuf::from(p));
             }
         }
     }

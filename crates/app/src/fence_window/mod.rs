@@ -149,7 +149,7 @@ pub use dock::DOCK_STRIP_CLASS;
 pub use frame::FrameHandle;
 pub use hit::view_after_click;
 pub(crate) use roll::left_for_width;
-pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
+pub use state::{DesktopArea, GlassOverride, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
 use self::dnd::*;

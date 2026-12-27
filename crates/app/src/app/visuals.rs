@@ -1031,6 +1031,19 @@ pub(super) fn fence_style_for(f: &pecofence_core::Fence) -> FenceStyle {
         title_below: false,
         dock: None,
         strip: None,
+        glass_tone: a.and_then(|a| a.glass_tone).unwrap_or_default(),
+    }
+}
+
+/// Per-fence glass material, optical sliders and corner radius override for a fence window.
+pub(super) fn glass_override_for(f: &pecofence_core::Fence) -> crate::fence_window::GlassOverride {
+    let a = f.appearance.as_ref();
+    crate::fence_window::GlassOverride {
+        material: a.and_then(|a| a.material),
+        blur_dip: a.and_then(|a| a.glass_blur),
+        refraction: a.and_then(|a| a.glass_refraction),
+        rim: a.and_then(|a| a.glass_rim),
+        corner_radius: a.and_then(|a| a.corner_radius).map(f32::from),
     }
 }
 

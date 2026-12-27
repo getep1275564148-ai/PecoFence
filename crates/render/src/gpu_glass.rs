@@ -8,9 +8,9 @@ use std::{
 use windows_canvas::{DrawingSession, Matrix3x2, Rect, Vector2};
 use windows_core::{Interface, Result};
 
-/// How much Liquid Glass frosts a live wallpaper frame, in DIPs. The still path applies the
-/// same blur on the CPU (`MonitorRecipe::show_live`).
-pub const LIVE_FROST_DIP: f32 = 3.0;
+/// How much Liquid Glass frosts a live wallpaper frame, in DIPs. Matches `STILL_FROST_DIP`
+/// so Wallpaper Engine / live wallpapers share the same smooth frosted look.
+pub const LIVE_FROST_DIP: f32 = 10.0;
 /// Creamy frosted Liquid Glass blur for still wallpapers (applied on GPU only on redraw; 0% GPU at rest).
 pub const STILL_FROST_DIP: f32 = 10.0;
 
@@ -302,13 +302,14 @@ pub struct Stats {
     pub controls: u64,
 }
 
-/// kube.io's SVG chain: displace the backdrop once, let a strongly saturated copy of the
-/// refracted backdrop show through the specular ring, then light the ring itself.
-const RIM_SATURATION: f32 = 4.2;
+/// kube.io's SVG chain: displace the backdrop once, let a moderately saturated copy of the
+/// refracted backdrop show through the specular ring, then softly light the ring itself.
+const RIM_SATURATION: f32 = 2.4;
 /// The most a plate's lens map is stretched or squeezed in height while a title row glides
 /// (`GpuGlass::draw`'s `rest_h`): a 36 DIP row over a plate 150 DIP high or more.
 const MAX_STRETCH: f32 = 1.33;
-const RIM_LIGHT: f32 = 0.62;
+/// Refined, subtle default rim light (scaled by `theme.lens.rim_light` so users can tune 0%..150%).
+const RIM_LIGHT: f32 = 0.24;
 
 /// feColorMatrix `saturate` (Rec. 709 luma weights) in D2D's input-row layout.
 fn saturation_matrix(s: f32) -> [f32; 20] {
@@ -593,6 +594,8 @@ pub struct GpuGlass {
     controls: HashMap<u128, Control>,
     text_inks: HashMap<u128, (bool, u64)>,
     lens: Lens,
+    /// Optional per-fence Gaussian blur override in DIPs (applies to both still and live frames).
+    frost_dip: Option<f32>,
 }
 
 struct Control {
@@ -631,6 +634,11 @@ impl GpuGlass {
     /// The theme's lens strength for the next draws (the plate and its controls).
     pub fn set_lens(&mut self, lens: Lens) {
         self.lens = lens;
+    }
+
+    /// Optional per-fence blur override in DIPs (None uses the default still/live frost).
+    pub fn set_frost_dip(&mut self, dip: Option<f32>) {
+        self.frost_dip = dip.map(|d| d.clamp(0.0, 40.0));
     }
 
     /// Draws the plate lens for the screen rect `rect` at `origin` of the surface (device px;
@@ -855,7 +863,10 @@ impl GpuGlass {
                         live.texture.top as f32,
                     ],
                 )?;
-                effects.set_frost(live.frost_sigma)?;
+                let sigma = self
+                    .frost_dip
+                    .map_or(live.frost_sigma, |dip| dip * scale);
+                effects.set_frost(sigma)?;
                 if !effects.live_mode {
                     unsafe {
                         effects
@@ -876,7 +887,8 @@ impl GpuGlass {
                     unsafe { effects.border.SetInput(0, &source.image, true) };
                     effects.source = Some(source);
                 }
-                effects.set_frost(STILL_FROST_DIP * scale)?;
+                let sigma = self.frost_dip.unwrap_or(STILL_FROST_DIP) * scale;
+                effects.set_frost(sigma)?;
                 if effects.live_mode {
                     unsafe {
                         // The frame's texture belongs to a stream that may have ended.

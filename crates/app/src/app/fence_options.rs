@@ -89,6 +89,12 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "dock",
     "excludeFromQuickHide",
     "opacity",
+    "material",
+    "glassTone",
+    "glassBlur",
+    "glassRefraction",
+    "glassRim",
+    "cornerRadius",
     "tint",
     "tintTitleOnly",
     "tabColor",
@@ -220,6 +226,18 @@ pub(super) enum FenceProp {
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
+    /// Per-fence glass material preset (None = follow global themeStyle).
+    Material(Option<pecofence_core::FenceMaterial>),
+    /// Per-fence glass veil tone (None = Auto).
+    GlassTone(Option<pecofence_core::GlassTone>),
+    /// Per-fence Gaussian blur in DIPs (`0..=24`; None = material preset default).
+    GlassBlur(Option<f32>),
+    /// Per-fence refraction strength multiplier (`0.0..=1.5`; None = material default).
+    GlassRefraction(Option<f32>),
+    /// Per-fence specular rim highlight multiplier (`0.0..=1.5`; None = material default).
+    GlassRim(Option<f32>),
+    /// Per-fence corner radius in DIPs (`0..=28`; None = follow global fenceCorners).
+    CornerRadius(Option<u8>),
     Tint(Option<[u8; 3]>),
     TintTitleOnly(bool),
     /// None = the tab's tint.
@@ -386,6 +404,73 @@ pub(super) fn parse_fence_prop(
                 _ => return Err(bad(ALLOWED)),
             })
         }
+        "material" => {
+            const ALLOWED: &[&str] = &["follow", "liquidGlass", "frosted", "acrylic", "fluent"];
+            let m = match value {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(s) if s.is_empty() || s == "follow" => None,
+                serde_json::Value::String(s) => Some(match s.as_str() {
+                    "liquidGlass" => pecofence_core::FenceMaterial::LiquidGlass,
+                    "frosted" => pecofence_core::FenceMaterial::Frosted,
+                    "acrylic" => pecofence_core::FenceMaterial::Acrylic,
+                    "fluent" => pecofence_core::FenceMaterial::Fluent,
+                    _ => return Err(bad(ALLOWED)),
+                }),
+                _ => return Err(bad(ALLOWED)),
+            };
+            FenceProp::Material(m)
+        }
+        "glassTone" => {
+            const ALLOWED: &[&str] = &["auto", "clear", "dark", "light"];
+            let tone = match value {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(s) if s.is_empty() || s == "auto" => None,
+                serde_json::Value::String(s) => Some(match s.as_str() {
+                    "clear" => pecofence_core::GlassTone::Clear,
+                    "dark" => pecofence_core::GlassTone::Dark,
+                    "light" => pecofence_core::GlassTone::Light,
+                    _ => return Err(bad(ALLOWED)),
+                }),
+                _ => return Err(bad(ALLOWED)),
+            };
+            FenceProp::GlassTone(tone)
+        }
+        "glassBlur" => match value {
+            serde_json::Value::Null => FenceProp::GlassBlur(None),
+            _ => match value.as_f64() {
+                Some(v) if v < 0.0 => FenceProp::GlassBlur(None),
+                Some(v) if (0.0..=24.0).contains(&v) => FenceProp::GlassBlur(Some(v as f32)),
+                _ => return Err(bad(&["0..=24", "null"])),
+            },
+        },
+        "glassRefraction" => match value {
+            serde_json::Value::Null => FenceProp::GlassRefraction(None),
+            _ => match value.as_f64() {
+                Some(v) if v < 0.0 => FenceProp::GlassRefraction(None),
+                Some(v) if (0.0..=150.0).contains(&v) => {
+                    FenceProp::GlassRefraction(Some((v / 100.0) as f32))
+                }
+                _ => return Err(bad(&["0..=150 (percent)", "null"])),
+            },
+        },
+        "glassRim" => match value {
+            serde_json::Value::Null => FenceProp::GlassRim(None),
+            _ => match value.as_f64() {
+                Some(v) if v < 0.0 => FenceProp::GlassRim(None),
+                Some(v) if (0.0..=150.0).contains(&v) => {
+                    FenceProp::GlassRim(Some((v / 100.0) as f32))
+                }
+                _ => return Err(bad(&["0..=150 (percent)", "null"])),
+            },
+        },
+        "cornerRadius" => match value {
+            serde_json::Value::Null => FenceProp::CornerRadius(None),
+            _ => match value.as_i64() {
+                Some(v) if v < 0 => FenceProp::CornerRadius(None),
+                Some(v @ 0..=28) => FenceProp::CornerRadius(Some(v as u8)),
+                _ => return Err(bad(&["0..=28", "-2 (follow global)", "null"])),
+            },
+        },
         "tint" | "tabColor" => {
             const ALLOWED: &[&str] = &["#RRGGBB", "null"];
             let rgb = match value {
@@ -1096,6 +1181,41 @@ impl App {
             "dock": h.dock.map_or(serde_json::json!("none"), |d| serde_json::json!(d)),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
+            "material": match h.appearance.as_ref().and_then(|a| a.material) {
+                None => "follow",
+                Some(pecofence_core::FenceMaterial::LiquidGlass) => "liquidGlass",
+                Some(pecofence_core::FenceMaterial::Frosted) => "frosted",
+                Some(pecofence_core::FenceMaterial::Acrylic) => "acrylic",
+                Some(pecofence_core::FenceMaterial::Fluent) => "fluent",
+            },
+            "glassTone": match h.appearance.as_ref().and_then(|a| a.glass_tone).unwrap_or_default() {
+                pecofence_core::GlassTone::Auto => "auto",
+                pecofence_core::GlassTone::Clear => "clear",
+                pecofence_core::GlassTone::Dark => "dark",
+                pecofence_core::GlassTone::Light => "light",
+            },
+            "glassBlur": h.appearance.as_ref().and_then(|a| a.glass_blur).unwrap_or_else(|| {
+                match h.appearance.as_ref().and_then(|a| a.material) {
+                    Some(pecofence_core::FenceMaterial::Frosted) => 18.0,
+                    Some(pecofence_core::FenceMaterial::Acrylic) => 16.0,
+                    _ => 10.0,
+                }
+            }).round() as i32,
+            "glassRefraction": (h.appearance.as_ref().and_then(|a| a.glass_refraction).unwrap_or_else(|| {
+                match h.appearance.as_ref().and_then(|a| a.material) {
+                    Some(pecofence_core::FenceMaterial::Frosted) => 0.35,
+                    Some(pecofence_core::FenceMaterial::Acrylic) => 0.0,
+                    _ => 1.0,
+                }
+            }) * 100.0).round() as i32,
+            "glassRim": (h.appearance.as_ref().and_then(|a| a.glass_rim).unwrap_or_else(|| {
+                match h.appearance.as_ref().and_then(|a| a.material) {
+                    Some(pecofence_core::FenceMaterial::Frosted) => 0.6,
+                    Some(pecofence_core::FenceMaterial::Acrylic) => 0.45,
+                    _ => 1.0,
+                }
+            }) * 100.0).round() as i32,
+            "cornerRadius": h.appearance.as_ref().and_then(|a| a.corner_radius).map_or(-2, i32::from),
             "tint": tint.map(hex),
             "tintTitleOnly": h.appearance.as_ref().is_some_and(|a| a.tint_title_only),
             "tabColor": f.appearance.as_ref().and_then(|a| a.tab_rgb).map(hex),
@@ -1180,6 +1300,12 @@ impl App {
             "excludeFromQuickHide",
             "expandUpward",
             "opacity",
+            "material",
+            "glassTone",
+            "glassBlur",
+            "glassRefraction",
+            "glassRim",
+            "cornerRadius",
             "transparentOnHover",
             "tint",
             "tintTitleOnly",
@@ -1407,6 +1533,36 @@ impl App {
             FenceProp::Dock(side) => self.set_fence_dock(fence, side),
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
+            FenceProp::Material(m) => {
+                self.state.set_material(host, m);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
+            FenceProp::GlassTone(tone) => {
+                self.state.set_glass_tone(host, tone);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
+            FenceProp::GlassBlur(blur) => {
+                self.state.set_glass_blur(host, blur);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
+            FenceProp::GlassRefraction(r) => {
+                self.state.set_glass_refraction(host, r);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
+            FenceProp::GlassRim(rim) => {
+                self.state.set_glass_rim(host, rim);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
+            FenceProp::CornerRadius(r) => {
+                self.state.set_corner_radius(host, r);
+                self.apply_fence_appearance(host);
+                self.schedule_save();
+            }
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
             FenceProp::TintTitleOnly(on) => self.set_fence_tint_title_only(fence, on),
             FenceProp::TabColor(rgb) => self.set_fence_tab_color(fence, rgb),

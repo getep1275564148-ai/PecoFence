@@ -1343,9 +1343,14 @@ impl AppState {
         inbox.desktop_layout = true;
         inbox.free_placement = true;
         fences.push(inbox);
-        // Custom default: start in enhanced Liquid Glass, keep new desktop files on the desktop
-        // until the user opts into auto-sorting rules, and disable background update/telemetry pings.
+        // Custom default: start in enhanced Liquid Glass with theme corners, live wallpaper
+        // realtime capture, Windows desktop icons shown (inbox hidden to prevent duplicates),
+        // new desktop files left on desktop until opted in, and background update/telemetry off.
         self.config.settings.theme_style = pecofence_core::ThemeStyle::LiquidGlass;
+        self.config.settings.fence_corners = pecofence_core::FenceCorners::FollowTheme;
+        self.config.settings.live_wallpaper.realtime = true;
+        self.config.settings.hide_real_icons = false;
+        self.config.settings.hide_inbox_when_icons_shown = true;
         self.config.settings.auto_check_updates = false;
         self.config.settings.usage_stats = false;
         let mut rules = RuleSet::default_presets(ids[0], ids[1], ids[2]);
@@ -1578,10 +1583,15 @@ impl AppState {
     /// something to show (the icons of its neighbours stay reachable), and the tool's tab says
     /// that 小工具 is off (`App::push_tool_view`).
     pub fn hidden_fences(&self) -> Vec<FenceId> {
+        self.hidden_fences_with(!self.config.settings.hide_real_icons)
+    }
+
+    /// Same as [`Self::hidden_fences`], allowing the runtime to mark Windows' real icons as
+    /// visible (e.g. under `--no-hide-icons`) so the full-screen inbox never duplicates them.
+    pub fn hidden_fences_with(&self, for_windows_icons: bool) -> Vec<FenceId> {
         let settings = &self.config.settings;
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
         // icons shown they would be there twice, so 「桌面」 goes as with the option below.
-        let for_windows_icons = !settings.hide_real_icons;
         let areas = self.loose_areas();
         let empty = |f: &Fence| {
             f.hide_when_empty
@@ -4157,6 +4167,45 @@ impl AppState {
     /// The fence's bar in a tab strip (None = its tint).
     pub fn set_tab_color(&mut self, id: FenceId, rgb: Option<[u8; 3]>) {
         self.edit_appearance(id, |a| a.tab_rgb = rgb);
+    }
+
+    /// Per-fence glass material preset; switching resets manual blur/refraction/rim tweaks so
+    /// the chosen preset's look applies immediately.
+    pub fn set_material(&mut self, id: FenceId, material: Option<pecofence_core::FenceMaterial>) {
+        self.edit_appearance(id, |a| {
+            a.material = material;
+            a.glass_blur = None;
+            a.glass_refraction = None;
+            a.glass_rim = None;
+        });
+    }
+
+    /// Per-fence glass veil tone (`Auto` drops the override).
+    pub fn set_glass_tone(&mut self, id: FenceId, tone: Option<pecofence_core::GlassTone>) {
+        let tone = tone.filter(|t| *t != pecofence_core::GlassTone::Auto);
+        self.edit_appearance(id, |a| a.glass_tone = tone);
+    }
+
+    /// Per-fence Gaussian blur in DIPs (`0..=24`; None = material preset default).
+    pub fn set_glass_blur(&mut self, id: FenceId, blur: Option<f32>) {
+        self.edit_appearance(id, |a| a.glass_blur = blur.map(|v| v.clamp(0.0, 24.0)));
+    }
+
+    /// Per-fence optical refraction multiplier (`0.0..=1.5`; None = material preset default).
+    pub fn set_glass_refraction(&mut self, id: FenceId, refraction: Option<f32>) {
+        self.edit_appearance(id, |a| {
+            a.glass_refraction = refraction.map(|v| v.clamp(0.0, 1.5));
+        });
+    }
+
+    /// Per-fence specular rim highlight multiplier (`0.0..=1.5`; None = material preset default).
+    pub fn set_glass_rim(&mut self, id: FenceId, rim: Option<f32>) {
+        self.edit_appearance(id, |a| a.glass_rim = rim.map(|v| v.clamp(0.0, 1.5)));
+    }
+
+    /// Per-fence corner radius in DIPs (`0..=28`; None = follow global `fenceCorners`).
+    pub fn set_corner_radius(&mut self, id: FenceId, radius: Option<u8>) {
+        self.edit_appearance(id, |a| a.corner_radius = radius.map(|v| v.min(28)));
     }
 
     pub fn set_spacing(&mut self, id: FenceId, spacing: i32) {

@@ -429,6 +429,7 @@ impl FenceWindow {
             transparent_on_hover: false,
             title_hidden: false,
             style: FenceStyle::default(),
+            glass_override: GlassOverride::default(),
             spacing: 0,
             icon_align: IconAlign::Left,
             blend_icons: true,
@@ -3484,6 +3485,29 @@ impl FenceWindow {
                     matches!(v.theme.mode, pecofence_render::ThemeMode::Dark),
                 );
                 v.invalidate_backdrop();
+                let _ = v.redraw();
+            }
+        });
+    }
+
+    /// Per-fence glass material, blur/refraction/rim sliders and corner radius override.
+    pub fn set_glass_override(&self, ov: GlassOverride) {
+        self.with_view(|v| {
+            if v.glass_override != ov {
+                let material_changed = v.glass_override.material != ov.material;
+                let corner_changed = v.glass_override.corner_radius != ov.corner_radius;
+                v.glass_override = ov;
+                if material_changed {
+                    v.forget_text_choice("material");
+                    if !v.effective_gpu_glass() {
+                        v.gpu_glass.borrow_mut().reset();
+                    }
+                    v.invalidate_backdrop();
+                }
+                if material_changed || corner_changed {
+                    let (w, h) = window::window_rect_size(v.hwnd);
+                    let _ = v.update_shape_clip(w, h);
+                }
                 let _ = v.redraw();
             }
         });

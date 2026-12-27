@@ -600,7 +600,7 @@ impl App {
     /// that monitor right then (see `shows_pane`; none does during a Peek, when the glass is
     /// opaque), and comes at a later check.
     fn offer_live_wallpaper_card(&mut self, note: LiveNote) {
-        if !self.notices {
+        if !self.notices || self.state.config.settings.live_wallpaper.realtime {
             return;
         }
         if self.live_card_told.is_none() {

@@ -1474,6 +1474,29 @@ pub enum IconAlign {
     Right,
 }
 
+/// Per-fence material override (None = follow global `themeStyle` / `backdrop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum FenceMaterial {
+    LiquidGlass,
+    Frosted,
+    Acrylic,
+    Fluent,
+}
+
+/// Per-fence glass veil tone (`Auto` adapts to wallpaper brightness behind the fence).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum GlassTone {
+    #[default]
+    Auto,
+    Clear,
+    Dark,
+    Light,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1484,6 +1507,24 @@ pub struct AppearanceOverride {
     /// until the pointer is over the fence.
     pub opacity: Option<f32>,
     pub backdrop: Option<Backdrop>,
+    /// Per-fence glass material preset (None = follow global `themeStyle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<FenceMaterial>,
+    /// Per-fence glass veil tone (None = `GlassTone::Auto`, adaptive to wallpaper luminance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_tone: Option<GlassTone>,
+    /// Per-fence Gaussian blur sigma in DIPs (0..=24); None = material preset default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_blur: Option<f32>,
+    /// Per-fence optical refraction strength multiplier (0.0..=1.5); None = material default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_refraction: Option<f32>,
+    /// Per-fence specular rim highlight multiplier (0.0..=1.5); None = material default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_rim: Option<f32>,
+    /// Per-fence corner radius in DIPs (0..=28); None = follow global `fenceCorners`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<u8>,
     /// Title text colour (None = theme text colour).
     #[serde(default)]
     pub title_rgb: Option<[u8; 3]>,
@@ -3379,6 +3420,20 @@ mod tests {
         assert_eq!(v["textSize"], "extraLarge");
         let back: AppearanceOverride = serde_json::from_value(v).unwrap();
         assert_eq!(back.text_size, Some(TitleSize::ExtraLarge));
+        // Per-fence glass material, tone, sliders and corner radius omit defaults and round-trip.
+        assert!(serde_json::to_value(&a).unwrap().get("material").is_none());
+        a.material = Some(FenceMaterial::Frosted);
+        a.glass_tone = Some(GlassTone::Dark);
+        a.glass_blur = Some(18.0);
+        a.glass_refraction = Some(0.35);
+        a.glass_rim = Some(0.6);
+        a.corner_radius = Some(20);
+        let gv = serde_json::to_value(&a).unwrap();
+        assert_eq!(gv["material"], "frosted");
+        assert_eq!(gv["glassTone"], "dark");
+        assert_eq!(gv["cornerRadius"], 20);
+        let gback: AppearanceOverride = serde_json::from_value(gv).unwrap();
+        assert_eq!(gback, a);
         // Settings written before 小工具 existed load with the tools on and dialog jump off, as
         // does a `tools` object of the 0.3.0 previews (one switch per tool, now ignored).
         let mut old = serde_json::to_value(Settings::default()).unwrap();

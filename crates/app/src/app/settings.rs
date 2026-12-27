@@ -821,7 +821,7 @@ impl App {
     pub(super) fn settings_state_json(&self) -> String {
         let localization = pecofence_core::i18n::ui_payload();
         // A fence that 为空时自动隐藏 keeps without a window now: the picker marks it.
-        let hidden = self.state.hidden_fences();
+        let hidden = self.hidden_fences();
         let fences: Vec<serde_json::Value> = self
             .state
             .fences()

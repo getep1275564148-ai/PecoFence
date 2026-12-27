@@ -160,7 +160,7 @@ impl App {
         // Only host fences own a window; fences hosted as tabs live inside their host's. An
         // empty fence set to 为空时自动隐藏 has none until something lands in it, and an inbox
         // hidden beside the Windows icons none until they are hidden again.
-        let hidden = self.state.hidden_fences();
+        let hidden = self.hidden_fences();
         let mut hosts = self.state.host_fences();
         hosts.retain(|f| !hidden.contains(&f.id));
         let ids: Vec<FenceId> = hosts.iter().map(|f| f.id).collect();
@@ -343,11 +343,18 @@ impl App {
         }
     }
 
+    /// Fences currently kept without a window, accounting for `--no-hide-icons` so the inbox
+    /// never duplicates visible Windows desktop icons.
+    pub(super) fn hidden_fences(&self) -> Vec<FenceId> {
+        self.state
+            .hidden_fences_with(!self.state.config.settings.hide_real_icons || self.no_hide_icons)
+    }
+
     /// 为空时自动隐藏: a fence's window goes with its last item and comes back with the next
     /// one (or when the flag is switched off). Also when the inbox's hiding beside the Windows
     /// icons starts or ends.
     pub(super) fn sync_hidden_fences(&mut self) {
-        let hidden = self.state.hidden_fences();
+        let hidden = self.hidden_fences();
         let changed: Vec<FenceId> = self
             .state
             .host_fences()
@@ -414,6 +421,7 @@ impl App {
             .map(|a| (a.backdrop.map(backdrop_mode_for), a.opacity.unwrap_or(1.0)))
             .unwrap_or((None, 1.0));
         w.set_appearance(bd, op);
+        w.set_glass_override(glass_override_for(&f));
         w.set_title_on_hover(f.appearance.as_ref().and_then(|a| a.title_on_hover));
         w.set_title_hidden(f.appearance.as_ref().is_some_and(|a| a.title_hidden));
         w.set_transparent_on_hover(

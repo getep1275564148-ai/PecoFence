@@ -482,6 +482,8 @@ pub struct FenceStyle {
     pub dock: Option<pecofence_core::HorizontalAnchor>,
     /// The strip of a docked fence is drawn, not the fence.
     pub strip: Option<StripLook>,
+    /// Per-fence glass veil tone (`Auto` adapts to wallpaper brightness behind this fence).
+    pub glass_tone: pecofence_core::GlassTone,
 }
 
 /// Width (DIPs) of the strip of a fence docked at a side edge of the screen: the desktop's
@@ -1435,13 +1437,33 @@ fn draw_plate(
                 let fill = session.create_solid_brush(with_alpha(fallback, plate_a))?;
                 session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &fill);
             } else {
-                let mut c = if theme.glass_layer_fill.a < 0.05 {
-                    match theme.mode {
-                        crate::ThemeMode::Dark => ColorF::from_rgba8(0x12, 0x16, 0x22, 0x38),
-                        crate::ThemeMode::Light => ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E),
-                    }
-                } else {
+                // Choose a refined translucent veil that avoids chalky whiteness over dark wallpapers.
+                let dark_backdrop = theme.text_primary.r > 0.5;
+                let mut c = if theme.glass_layer_fill.a >= 0.05 {
                     theme.glass_layer_fill
+                } else {
+                    match style.glass_tone {
+                        pecofence_core::GlassTone::Auto => {
+                            if dark_backdrop {
+                                ColorF::from_rgba8(0x0C, 0x10, 0x18, 0x3A)
+                            } else {
+                                ColorF::from_rgba8(0xF6, 0xF8, 0xFC, 0x22)
+                            }
+                        }
+                        pecofence_core::GlassTone::Clear => {
+                            if dark_backdrop {
+                                ColorF::from_rgba8(0x0C, 0x10, 0x18, 0x14)
+                            } else {
+                                ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x10)
+                            }
+                        }
+                        pecofence_core::GlassTone::Dark => {
+                            ColorF::from_rgba8(0x0A, 0x0E, 0x16, 0x56)
+                        }
+                        pecofence_core::GlassTone::Light => {
+                            ColorF::from_rgba8(0xF4, 0xF7, 0xFC, 0x36)
+                        }
+                    }
                 };
                 c.a *= opacity.min(1.0) * plate_a;
                 let layer = session.create_solid_brush(c)?;
@@ -1604,9 +1626,34 @@ fn draw_plate(
 
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
     let rim_rect = px.ring(shape, radius);
-    if sampled_material && theme.liquid_glass {
-        // Draw crisp device-resolution specular bevel and directional glass sheen over both
-        // GPU and CPU liquid glass plates for smooth antialiased outer rims.
+    if matches!(backdrop, Backdrop::GpuGlass { .. }) {
+        // GpuGlass already renders the refracted specular bevel ring; add only a whisper-soft
+        // antialiased outer hairline scaled by `theme.lens.rim_light` (0 = borderless).
+        let rim_strength = theme.lens.rim_light.clamp(0.0, 2.0);
+        if rim_strength > 0.01 {
+            let dark_backdrop = theme.text_primary.r > 0.5;
+            let top_a = (if dark_backdrop { 0.22 } else { 0.34 }) * rim_strength * (1.0 + 0.25 * pill_a) * plate_a;
+            let mid_a = (if dark_backdrop { 0.06 } else { 0.10 }) * rim_strength * plate_a;
+            let bot_a = (if dark_backdrop { 0.12 } else { 0.18 }) * rim_strength * plate_a;
+            let edge_rgb = if dark_backdrop {
+                ColorF::new(1.0, 1.0, 1.0, 1.0)
+            } else {
+                ColorF::new(0.18, 0.22, 0.30, 1.0)
+            };
+            let rim = bitmaps.linear_gradient(
+                session,
+                (0.0, plate_top),
+                (width * 0.7, height.max(plate_top + 1.0)),
+                &[
+                    GradientStop::new(0.0, with_alpha(edge_rgb, top_a.min(0.65))),
+                    GradientStop::new(0.45, with_alpha(edge_rgb, mid_a.min(0.35))),
+                    GradientStop::new(1.0, with_alpha(edge_rgb, bot_a.min(0.45))),
+                ],
+            )?;
+            session.draw_rounded_rect(&rim_rect, &*rim, px.hair());
+        }
+    } else if sampled_material && theme.liquid_glass {
+        // Legacy CPU liquid glass path keeps its reflection pass.
         let saved = session.transform();
         session.set_transform(&(Matrix3x2::translation(0.0, plate_top) * saved));
         let drawn = crate::liquid_glass::draw_reflection(

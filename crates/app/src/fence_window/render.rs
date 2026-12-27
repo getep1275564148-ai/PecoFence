@@ -352,6 +352,104 @@ pub(super) fn disjoint(rects: &[[i32; 4]]) -> Vec<[i32; 4]> {
 }
 
 impl FenceViewState {
+    /// Whether this fence renders via the GPU glass pipeline (`LiquidGlass`, `Frosted`, `Acrylic`
+    /// or following global `LiquidGlass`). `Fluent` uses classic solid/mica surfaces.
+    pub(super) fn effective_gpu_glass(&self) -> bool {
+        match self.glass_override.material {
+            Some(pecofence_core::FenceMaterial::LiquidGlass)
+            | Some(pecofence_core::FenceMaterial::Frosted)
+            | Some(pecofence_core::FenceMaterial::Acrylic) => true,
+            Some(pecofence_core::FenceMaterial::Fluent) => false,
+            None => self.theme.liquid_glass,
+        }
+    }
+
+    /// Corner radius in DIPs after applying any per-fence material or corner override.
+    pub(super) fn effective_corner_radius(&self) -> f32 {
+        if let Some(r) = self.glass_override.corner_radius {
+            return r.clamp(0.0, 28.0);
+        }
+        match self.glass_override.material {
+            Some(pecofence_core::FenceMaterial::LiquidGlass) => self.theme.corner_radius.max(16.0),
+            Some(pecofence_core::FenceMaterial::Frosted) => 18.0,
+            Some(pecofence_core::FenceMaterial::Acrylic) => 12.0,
+            Some(pecofence_core::FenceMaterial::Fluent) => 8.0,
+            None => self.theme.corner_radius,
+        }
+    }
+
+    /// Per-fence Gaussian blur sigma in DIPs (None uses the renderer's built-in default).
+    pub(super) fn effective_frost_dip(&self) -> Option<f32> {
+        if let Some(b) = self.glass_override.blur_dip {
+            return Some(b.clamp(0.0, 24.0));
+        }
+        match self.glass_override.material {
+            Some(pecofence_core::FenceMaterial::LiquidGlass) => Some(10.0),
+            Some(pecofence_core::FenceMaterial::Frosted) => Some(18.0),
+            Some(pecofence_core::FenceMaterial::Acrylic) => Some(16.0),
+            _ => None,
+        }
+    }
+
+    /// Theme with per-fence material preset, lens parameters and corner radius applied.
+    pub(super) fn effective_theme(&self) -> Theme {
+        let mut t = self.theme;
+        let accent_rgb = [
+            (t.accent.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (t.accent.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (t.accent.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ];
+        let label = t.label_color;
+        match self.glass_override.material {
+            Some(pecofence_core::FenceMaterial::LiquidGlass) => {
+                if !t.liquid_glass {
+                    t = Theme::for_mode(t.mode)
+                        .with_liquid_glass()
+                        .with_accent(accent_rgb)
+                        .with_label_color(label);
+                }
+                t.lens.refraction = 1.0;
+                t.lens.rim_light = 1.0;
+            }
+            Some(pecofence_core::FenceMaterial::Frosted) => {
+                if !t.liquid_glass {
+                    t = Theme::for_mode(t.mode)
+                        .with_liquid_glass()
+                        .with_accent(accent_rgb)
+                        .with_label_color(label);
+                }
+                t.lens.refraction = 0.35;
+                t.lens.rim_light = 0.6;
+            }
+            Some(pecofence_core::FenceMaterial::Acrylic) => {
+                if !t.liquid_glass {
+                    t = Theme::for_mode(t.mode)
+                        .with_liquid_glass()
+                        .with_accent(accent_rgb)
+                        .with_label_color(label);
+                }
+                t.lens.refraction = 0.0;
+                t.lens.rim_light = 0.45;
+            }
+            Some(pecofence_core::FenceMaterial::Fluent) => {
+                if t.liquid_glass {
+                    t = Theme::for_mode(t.mode)
+                        .with_accent(accent_rgb)
+                        .with_label_color(label);
+                }
+            }
+            None => {}
+        }
+        if let Some(r) = self.glass_override.refraction {
+            t.lens.refraction = r.clamp(0.0, 1.5);
+        }
+        if let Some(rim) = self.glass_override.rim {
+            t.lens.rim_light = rim.clamp(0.0, 1.5);
+        }
+        t.corner_radius = self.effective_corner_radius();
+        t
+    }
+
     /// Opacity multiplier the plate is drawn with. A fully transparent fence draws the
     /// default plate while it shows it (its alpha comes from `plate_reveal`).
     pub(super) fn material_opacity(&self) -> f32 {
@@ -526,12 +624,13 @@ impl FenceViewState {
 
     /// Adapt content to the clear plate instead of darkening the whole wallpaper.
     fn material_ink(&self) -> Theme {
-        if self.theme.liquid_glass && self.gpu_glass.borrow().failed() {
-            return self.theme;
+        let base = self.effective_theme();
+        if base.liquid_glass && self.gpu_glass.borrow().failed() {
+            return base;
         }
         if self.bare() {
             // 像桌面一样排列: white captions with a shadow, as Windows draws desktop icons.
-            return self.theme.desktop_ink();
+            return base.desktop_ink();
         }
         let picked = self.picked_ink();
         // The small text of the list and details views is read like a note: dark where dark
@@ -555,9 +654,10 @@ impl FenceViewState {
 
     /// The text for what is behind the fence now.
     fn picked_ink(&self) -> Theme {
+        let base = self.effective_theme();
         let look = Theme {
             page: self.web.is_some(),
-            ..self.theme
+            ..base
         };
         // Over a live wallpaper's frames the text follows the picture as it is now.
         let live = self.live_crop();
@@ -595,7 +695,7 @@ impl FenceViewState {
                 memory.set(Some(dark_text));
                 foreground
             }
-            Some(image) if self.theme.liquid_glass => {
+            Some(image) if look.liquid_glass => {
                 // The GPU renders a complete wallpaper-backed material, so floating
                 // fences do not expose application text through a transparent centre.
                 let previous = self.glass_dark_text.get();
@@ -1312,22 +1412,31 @@ impl FenceViewState {
         let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
         // (A copy of the set's handle: the frame's sample is read while the chrome is drawn.)
         let live_frames = self.live_frames.clone();
+        let is_gpu_glass = self.effective_gpu_glass();
         let backdrop = match (self.backdrop_mode(), crop) {
-            (BackdropMode::Acrylic, _) if self.theme.liquid_glass && !wallpaper.is_empty() => {
+            (BackdropMode::Acrylic, _) if is_gpu_glass && !wallpaper.is_empty() => {
                 let (x, y, w, h) = self.backdrop_rect.unwrap_or_else(|| {
                     let r = window::window_rect(self.hwnd);
                     (r.left, r.top, r.right - r.left, r.bottom - r.top)
                 });
                 let scale = self.scale();
+                let frost_override = self.effective_frost_dip();
+                self.gpu_glass.borrow_mut().set_frost_dip(frost_override);
+                let mut live = live_frames.under((x, y, w, h)).map(|f| f.glass(scale));
+                if let (Some(live), Some(dip)) = (live.as_mut(), frost_override) {
+                    live.frost_sigma = dip * scale;
+                }
                 Backdrop::GpuGlass {
                     material: &self.gpu_glass,
                     wallpaper: &wallpaper,
                     rect: [x, y, w, h],
                     scale,
-                    live: live_frames.under((x, y, w, h)).map(|f| f.glass(scale)),
+                    live,
                 }
             }
-            (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, self.scale()),
+            (BackdropMode::Acrylic, Some(crop)) if !self.theme.liquid_glass => {
+                Backdrop::Glass(crop, self.scale())
+            }
             _ => Backdrop::Solid,
         };
         let bitmaps = self.bitmaps.clone();
@@ -1353,9 +1462,13 @@ impl FenceViewState {
         let filter_tag = self.filter_tag.clone();
         let opacity = self.material_opacity();
         // Titles and tabs without a 「标题颜色」 of their own follow 「文字颜色」 (#141).
-        let theme = self
+        let eff = self.effective_theme();
+        let mut theme = self
             .material_foreground()
             .with_label_color(self.behavior.label_color.get());
+        theme.liquid_glass = eff.liquid_glass;
+        theme.lens = eff.lens;
+        theme.corner_radius = eff.corner_radius;
         self.backing_drawn.set(theme.backing);
         let scale = self.scale();
         let chrome = self.chrome.clone();
@@ -1583,7 +1696,8 @@ impl FenceViewState {
         }
         self.backdrop_origin = origin;
         self.crop_serial += 1;
-        self.backdrop_crop = if self.theme.liquid_glass && !set.is_empty() {
+        let is_gpu_glass = self.effective_gpu_glass();
+        self.backdrop_crop = if is_gpu_glass && !set.is_empty() {
             Some(pecofence_render::liquid_glass::foreground_sample(
                 set,
                 [r.left, r.top, w, h],
@@ -1593,7 +1707,7 @@ impl FenceViewState {
         };
         self.backdrop_rect = Some(want);
         // The uploaded bitmap belongs to the old crop.
-        if !self.theme.liquid_glass {
+        if !is_gpu_glass {
             self.bitmaps.borrow_mut().remove(&self.backdrop_key);
         }
         true
@@ -1684,12 +1798,12 @@ impl FenceViewState {
         let below = self.title_below();
         let top = if below { -up } else { inset - up };
         let radius = if self.plate_alpha > 0.0 {
-            self.theme.corner_radius * self.scale()
+            self.effective_corner_radius() * self.scale()
         } else {
             0.0
         };
         let aa_self_round =
-            self.theme.liquid_glass && !self.strip_shows() && inset == 0 && self.roll_anim.is_none();
+            self.effective_gpu_glass() && !self.strip_shows() && inset == 0 && self.roll_anim.is_none();
         if self.strip_shows() {
             self.clip_strip(&self.root, w, h)?;
         } else if aa_self_round {

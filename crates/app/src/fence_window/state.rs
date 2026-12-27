@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Per-fence glass material, optical sliders and corner radius override (`None` = inherit global).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlassOverride {
+    pub material: Option<pecofence_core::FenceMaterial>,
+    pub blur_dip: Option<f32>,
+    pub refraction: Option<f32>,
+    pub rim: Option<f32>,
+    pub corner_radius: Option<f32>,
+}
+
 /// The icons of a 手动 fence making room while dragged icons rest on a place between them
 /// (stress round, dndin-14): every icon stands where a drop there would put it, in a
 /// layout with one cell more for every dragged icon of another fence (`gap_layout`); the
@@ -884,6 +894,8 @@ pub struct FenceViewState {
     pub(super) title_hidden: bool,
     /// Per-fence colour wash / title colour / title size.
     pub(super) style: FenceStyle,
+    /// Per-fence glass material, optical parameters and corner radius override.
+    pub(super) glass_override: GlassOverride,
     /// Icon grid spacing in DIPs (FenceView.spacing).
     pub(super) spacing: i32,
     /// 图标对齐 of the icon grid (FenceView.icon_align).

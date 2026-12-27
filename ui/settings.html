@@ -1037,6 +1037,18 @@
       <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">标题前显示放大镜</div><div class="s">一眼看出这个栅栏会自己更新</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
       </div>
       <h3>外观</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE771;</span><div><div class="t">玻璃材质</div><div class="s">可单独切换液态玻璃、奶油毛玻璃、亚克力或经典 Fluent；切换预设时会自动匹配推荐模糊与高光</div></div></div>
+        <select id="fenceMaterial" data-fence="material"><option value="follow">跟随全局</option><option value="liquidGlass">液态玻璃 (Liquid Glass)</option><option value="frosted">奶油毛玻璃 (Frosted)</option><option value="acrylic">亚克力磨砂 (Acrylic)</option><option value="fluent">经典 Fluent</option></select></div>
+      <div class="card" id="fenceGlassToneCard"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">玻璃底色</div><div class="s">自动随壁纸明暗切换通透深灰或柔雾；觉得偏白可选“极简通透”或“深色暗雾”</div></div></div>
+        <select id="fenceGlassTone" data-fence="glassTone"><option value="auto">自动随壁纸</option><option value="clear">极简通透</option><option value="dark">深色暗雾</option><option value="light">浅色柔雾</option></select></div>
+      <div class="card" id="fenceGlassBlurCard"><div class="l"><span class="ic">&#xE706;</span><div><div class="t">磨砂模糊度</div><div class="s">控制玻璃背后静态与动态壁纸的柔焦程度（0 为纯清玻璃，10–18 为液态/奶油毛玻璃）</div></div></div>
+        <div class="slider"><input type="range" id="fenceGlassBlur" data-fence="glassBlur"></div></div>
+      <div class="card" id="fenceGlassRefractionCard"><div class="l"><span class="ic">&#xE754;</span><div><div class="t">液态折射强度</div><div class="s">玻璃边缘的透镜弯折感（0% 为平面毛玻璃，100% 为标准液态玻璃）</div></div></div>
+        <div class="slider"><input type="range" id="fenceGlassRefraction" data-fence="glassRefraction"></div></div>
+      <div class="card" id="fenceGlassRimCard"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">边框高光</div><div class="s">柔和控制边缘反光强弱；拖到 0% 可完全隐去边框感</div></div></div>
+        <div class="slider"><input type="range" id="fenceGlassRim" data-fence="glassRim"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">圆角大小</div><div class="s">单独调整这个栅栏的圆角（最左为跟随全局）</div></div></div>
+        <div class="slider"><input type="range" id="fenceCornerRadius" data-fence="cornerRadius"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE744;</span><div><div class="t">不透明度</div><div class="s">全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色</div></div></div>
         <select id="fenceOpacity" data-fence="opacity"><option value="transparent">全透明</option><option value="clear">更透明</option><option value="default">默认</option><option value="solid">更厚实</option></select></div>
       <div class="card" id="fenceTransparentOnHover" hidden><div class="l"><span class="ic">&#xE962;</span><div><div class="t">鼠标移入时保持透明</div><div class="s">鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="transparentOnHover"></div></div>
@@ -1436,7 +1448,27 @@
   });
   // 「自定义」 was picked in this window: it stays while the slider passes the size of a named one.
   let ownCorners = false;
-  const fenceSliders = new Map([fenceIconSize, fenceSpacing].map(s => [s.input, s]));
+  const fenceGlassBlur = slider(document.getElementById('fenceGlassBlur'), {
+    min: 0, max: 24, step: 1, ticks: [0, 6, 10, 18, 24], liveMs: 80,
+    value: v => v + ' px',
+    tick: v => v === 0 ? t("清透") : String(v),
+  });
+  const fenceGlassRefraction = slider(document.getElementById('fenceGlassRefraction'), {
+    min: 0, max: 150, step: 5, ticks: [0, 50, 100, 150], liveMs: 80,
+    value: v => v + '%',
+    tick: v => v + '%',
+  });
+  const fenceGlassRim = slider(document.getElementById('fenceGlassRim'), {
+    min: 0, max: 150, step: 5, ticks: [0, 50, 100, 150], liveMs: 80,
+    value: v => v === 0 ? t("无边框") : v + '%',
+    tick: v => v === 0 ? t("无") : v + '%',
+  });
+  const fenceCornerRadius = slider(document.getElementById('fenceCornerRadius'), {
+    min: -2, max: 28, step: 2, ticks: [-2, 0, 8, 16, 24], liveMs: 80,
+    value: v => v < 0 ? t("跟随全局") : v + ' px',
+    tick: v => v < 0 ? t("跟随") : String(v),
+  });
+  const fenceSliders = new Map([fenceIconSize, fenceSpacing, fenceGlassBlur, fenceGlassRefraction, fenceGlassRim, fenceCornerRadius].map(s => [s.input, s]));
   // Preview icon edge (px) for an icon size: the four menu sizes map to 21 / 26 / 31 / 36, and
   // other sizes interpolate between their neighbours.
   const PREVIEW_ICON = [[24, 18], [32, 21], [48, 26], [64, 31], [96, 36], [128, 40]];
@@ -3249,6 +3281,12 @@
     reveal(document.getElementById('fenceTintTitleOnly'), !!f.tint);
     // 鼠标移入时保持透明 is about the plate that 全透明 shows under the pointer.
     reveal(document.getElementById('fenceTransparentOnHover'), f.opacity === 'transparent');
+    const usesGlass = f.material === 'liquidGlass' || f.material === 'frosted' || f.material === 'acrylic'
+      || ((!f.material || f.material === 'follow') && (state.settings.customTheme ? state.styleInUse === 'liquidGlass' : state.settings.themeStyle === 'liquidGlass'));
+    reveal(document.getElementById('fenceGlassToneCard'), usesGlass);
+    reveal(document.getElementById('fenceGlassBlurCard'), usesGlass);
+    reveal(document.getElementById('fenceGlassRefractionCard'), usesGlass);
+    reveal(document.getElementById('fenceGlassRimCard'), usesGlass);
     // A fence is left out of 图标融入背景 only while the setting is on.
     reveal(document.getElementById('fenceBlendIcons'), !!state.settings.icons.chameleon);
     document.getElementById('fenceTabColor').style.display = f.host || f.tabbed ? '' : 'none';
@@ -3263,7 +3301,7 @@
         el.onclick = () => { const on = !el.classList.contains('on'); el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); setFence(f.id, prop, on); };
         keyToggle(el);
       } else if (el.tagName === 'SELECT') {
-        const value = cur == null ? '' : String(cur);
+        const value = cur == null ? (prop === 'material' ? 'follow' : prop === 'glassTone' ? 'auto' : '') : String(cur);
         if (prop === 'tint' || prop === 'tabColor') ensureOption(el, value, t("自定义 #") + value);
         if (prop === 'titleColor') { ensureOption(el, /^[0-9A-F]{6}$/i.test(value) ? value : '', t("自定义 #") + value); el.querySelector('[value=tint]').disabled = !f.tint; el.closest('.card').querySelector('.s').hidden = !!f.tint; }
         el.value = value;
@@ -3271,7 +3309,8 @@
       } else if (fenceSliders.has(el)) {
         // Another fence's value replaces whatever the slider still holds.
         const s = fenceSliders.get(el);
-        s.set(cur, s.fence !== f.id);
+        const fallback = { glassBlur: 10, glassRefraction: 100, glassRim: 100, cornerRadius: -2 }[prop];
+        s.set(cur ?? fallback, s.fence !== f.id);
         s.fence = f.id;
         s.onInput = v => setFence(f.id, prop, v, true);
         s.onChange = v => setFence(f.id, prop, v);
@@ -3326,7 +3365,7 @@
   // each fence had. The tint comes before the title colour, which can follow it. 「桌面」 while
   // arranged like the desktop has no plate, title or view of its own and is left out; tool
   // fences take the looks only.
-  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
+  const LOOKS_PROPS = ['material', 'glassTone', 'glassBlur', 'glassRefraction', 'glassRim', 'cornerRadius', 'opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
   const LAYOUT_PROPS = ['layout', 'sort', 'sortOrder', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
   const applyTargets = (src, props) => (state.fences || []).filter(x => x.id !== src.id
     && !(x.kind === 'inbox' && x.desktopLayout && !x.tabbed) && !(props === LAYOUT_PROPS && x.tool));
@@ -3355,7 +3394,7 @@
   // so a fence that was left out stays left out.
   const BATCH_ICONS = [...LAYOUT_PROPS, 'blendIcons'];
   const BATCH_PROPS = [...BATCH_LOOKS, ...BATCH_ICONS, ...BATCH_BEHAVIOUR];
-  const WINDOW_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover', 'locked', 'excludeFromQuickHide', 'expandUpward']);
+  const WINDOW_FENCE_PROPS = new Set(['material', 'glassTone', 'glassBlur', 'glassRefraction', 'glassRim', 'cornerRadius', 'opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover', 'locked', 'excludeFromQuickHide', 'expandUpward']);
   const desktopIconsFence = f => !!f.desktopLayout && !f.tabbed;
   const iconsShown = f => !(f.layout === 'list' || f.layout === 'details') || (!!f.desktopLayout && !f.tabbed);
   // Whether a fence of this kind has the property at all: 「桌面」 arranged like the desktop has

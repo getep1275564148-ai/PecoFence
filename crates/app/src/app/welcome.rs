@@ -927,7 +927,7 @@ impl App {
         }
         let windows_icons = !pecofence_platform::shell_icons::desktop_icons_hidden();
         // 「桌面」 counts while it shows beside the Windows icons.
-        let hidden = self.state.hidden_fences();
+        let hidden = self.hidden_fences();
         let in_fences: usize = (self.state.fences().iter())
             .filter(|f| f.holds_items() && !hidden.contains(&f.id))
             .map(|f| f.items.len())

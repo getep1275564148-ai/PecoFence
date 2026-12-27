@@ -1344,12 +1344,13 @@ impl AppState {
         inbox.free_placement = true;
         fences.push(inbox);
         // Custom default: start in enhanced Liquid Glass with theme corners, live wallpaper
-        // realtime capture, Windows desktop icons shown (inbox hidden to prevent duplicates),
-        // new desktop files left on desktop until opted in, and background update/telemetry off.
+        // realtime capture, standard single-copy desktop icon takeover (restored cleanly on exit
+        // via watchdog, and safely bypassed when launched with `--no-hide-icons`), new desktop
+        // files left on desktop until opted in, and background update/telemetry off.
         self.config.settings.theme_style = pecofence_core::ThemeStyle::LiquidGlass;
         self.config.settings.fence_corners = pecofence_core::FenceCorners::FollowTheme;
         self.config.settings.live_wallpaper.realtime = true;
-        self.config.settings.hide_real_icons = false;
+        self.config.settings.hide_real_icons = true;
         self.config.settings.hide_inbox_when_icons_shown = true;
         self.config.settings.auto_check_updates = false;
         self.config.settings.usage_stats = false;

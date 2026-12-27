@@ -602,6 +602,106 @@ fn ida_has_root_item(b: &[u8]) -> bool {
             .any(|k| u32_at(4 + 4 * k).and_then(|o| b.get(o + 2)) == Some(&0x1F))
 }
 
+/// Does a drag's `Shell IDList Array` come directly from the Windows desktop (empty parent
+/// ID list, every item a single-segment direct desktop child)?
+///
+/// Explorer uses this format whenever icons are dragged off the desktop—especially when a
+/// mixed selection includes virtual namespace items (This PC, Recycle Bin) and `CF_HDROP` is
+/// omitted.
+pub fn is_desktop_shell_drag(data: &IDataObject) -> bool {
+    let fmt = hglobal_format(registered_format(
+        "Shell IDList Array",
+        &SHELL_IDLIST_FORMAT,
+    ));
+    hglobal_bytes(data, &fmt).is_some_and(|b| ida_is_from_desktop(&b))
+}
+
+/// Reads a `CIDA` and returns whether its parent is the Windows desktop (empty ID list) and
+/// every entry is a single-segment direct child (excluding multi-segment absolute PIDLs such
+/// as Explorer Search Results).
+fn ida_is_from_desktop(b: &[u8]) -> bool {
+    let u32_at = |i: usize| {
+        b.get(i..i + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+    };
+    let u16_at = |i: usize| {
+        b.get(i..i + 2)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]) as usize)
+    };
+    let Some(count) = u32_at(0) else {
+        return false;
+    };
+    if count == 0 || count > (1 << 16) {
+        return false;
+    }
+    let on_desktop = u32_at(4).and_then(|o| b.get(o..o + 2)) == Some(&[0, 0][..]);
+    if !on_desktop {
+        return false;
+    }
+    (1..=count).all(|k| {
+        let Some(o) = u32_at(4 + 4 * k) else {
+            return false;
+        };
+        let Some(cb) = u16_at(o) else {
+            return false;
+        };
+        cb >= 3 && o.checked_add(cb).and_then(u16_at) == Some(0)
+    })
+}
+
+/// Extracts real filesystem paths from a desktop-origin `Shell IDList Array` (`CIDA`).
+/// Virtual namespace items (This PC, Recycle Bin, Control Panel) have no filesystem path and
+/// are skipped. Used when Explorer omits `CF_HDROP` for a mixed desktop selection.
+pub fn desktop_ida_paths(data: &IDataObject) -> Vec<PathBuf> {
+    windows_core::link!("shell32.dll" "system" fn SHGetNameFromIDList(
+        pidl: *const ITEMIDLIST,
+        sigdnname: SIGDN,
+        ppszname: *mut windows_core::PWSTR,
+    ) -> windows_core::HRESULT);
+    windows_core::link!("ole32.dll" "system" fn CoTaskMemFree(pv: *const core::ffi::c_void));
+
+    let fmt = hglobal_format(registered_format(
+        "Shell IDList Array",
+        &SHELL_IDLIST_FORMAT,
+    ));
+    let Some(b) = hglobal_bytes(data, &fmt) else {
+        return Vec::new();
+    };
+    if !ida_is_from_desktop(&b) {
+        return Vec::new();
+    }
+    let u32_at = |i: usize| {
+        b.get(i..i + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+    };
+    let count = u32_at(0).unwrap_or(0);
+    let mut out = Vec::with_capacity(count);
+    for k in 1..=count {
+        let Some(o) = u32_at(4 + 4 * k) else {
+            continue;
+        };
+        let mut raw = windows_core::PWSTR::null();
+        // SAFETY: `ida_is_from_desktop` verified that `b[o..o+cb+2]` is a complete,
+        // zero-terminated single-segment ITEMIDLIST inside `b`.
+        let hr = unsafe {
+            SHGetNameFromIDList(
+                b.as_ptr().add(o) as *const ITEMIDLIST,
+                SIGDN_FILESYSPATH,
+                &mut raw,
+            )
+        };
+        if hr.is_ok() && !raw.0.is_null() {
+            // SAFETY: `SHGetNameFromIDList` returns a NUL-terminated CoTaskMem UTF-16 string.
+            let path = unsafe { raw.to_string() }.ok();
+            unsafe { CoTaskMemFree(raw.0.cast()) };
+            if let Some(p) = path.filter(|s| !s.is_empty()) {
+                out.push(PathBuf::from(p));
+            }
+        }
+    }
+    out
+}
+
 /// Are the files of this drag gone as soon as `Drop` returns? 7-Zip unpacks into a folder of
 /// its own under %TEMP%, drags the file there and deletes the folder after `DoDragDrop`.
 /// FileZilla and WinSCP drag an empty folder made there: their shell extension is asked by
@@ -2759,6 +2859,30 @@ mod effect_tests {
         assert!(!ida_has_root_item(&ida(0x1F, 0x1F, 4)));
         assert!(!ida_has_root_item(&[2, 0, 0]));
         assert!(!ida_has_root_item(&[0, 0, 0, 0, 8, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn desktop_shell_drag_identifies_direct_desktop_children_only() {
+        let ida = |first: u8, second: u8, parent_cb: u8| {
+            let mut b = vec![2, 0, 0, 0, 16, 0, 0, 0, 18, 0, 0, 0, 24, 0, 0, 0];
+            b.extend([parent_cb, 0]);
+            b.extend([4, 0, first, 0, 0, 0]);
+            b.extend([4, 0, second, 0, 0, 0]);
+            b
+        };
+        assert!(ida_is_from_desktop(&ida(0x1F, 0x1F, 0)));
+        assert!(ida_is_from_desktop(&ida(0x32, 0x1F, 0)));
+        assert!(ida_is_from_desktop(&ida(0x32, 0x31, 0)));
+        // Non-desktop parent folder.
+        assert!(!ida_is_from_desktop(&ida(0x32, 0x31, 4)));
+        // Multi-segment absolute PIDL under empty parent (e.g. Explorer Search Results).
+        let mut multi = vec![1, 0, 0, 0, 12, 0, 0, 0, 14, 0, 0, 0];
+        multi.extend([0, 0]); // empty parent
+        multi.extend([4, 0, 0x1F, 0, 4, 0, 0x2F, 0, 0, 0]); // two segments before terminator
+        assert!(!ida_is_from_desktop(&multi));
+        // Empty / truncated buffers.
+        assert!(!ida_is_from_desktop(&[2, 0, 0]));
+        assert!(!ida_is_from_desktop(&[0, 0, 0, 0, 8, 0, 0, 0, 0, 0]));
     }
 
     #[test]

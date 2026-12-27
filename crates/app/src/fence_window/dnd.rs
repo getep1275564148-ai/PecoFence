@@ -125,10 +125,17 @@ pub(super) fn shell_effect(key_state: u32, allowed: u32) -> DropEffect {
 
 /// The dropped file paths. Dragged off the desktop, OneDrive's and the user folder's icons put
 /// their folder into the list, which is not theirs to move: next to them only the paths in a
-/// desktop folder (the desktop's own files) stay.
+/// desktop folder (the desktop's own files) stay. When a mixed desktop selection includes virtual
+/// namespace items (This PC, Recycle Bin), Explorer may omit `CF_HDROP` completely; we recover
+/// the real desktop files from `Shell IDList Array` so they organize into the fence without
+/// falling through to the desktop's own `IDropTarget` (which would create duplicate shortcuts).
 fn dropped_paths(data: &IDataObject, internal: bool) -> Vec<PathBuf> {
-    let paths = dragdrop::hdrop_paths(data);
-    if internal || !dragdrop::has_desktop_namespace_item(data) {
+    let mut paths = dragdrop::hdrop_paths(data);
+    let desktop_shell = !internal && dragdrop::is_desktop_shell_drag(data);
+    if desktop_shell && paths.is_empty() {
+        paths = dragdrop::desktop_ida_paths(data);
+    }
+    if internal || (!desktop_shell && !dragdrop::has_desktop_namespace_item(data)) {
         return paths;
     }
     let desktops = [
@@ -522,6 +529,10 @@ pub(super) struct FenceDropHandler {
     /// only a shortcut is made of it, as on File Explorer's desktop. A copy was the whole
     /// drive into the desktop folder.
     pub(super) drive: bool,
+    /// True when an external drag originated directly from the Windows desktop shell
+    /// (`Shell IDList Array` with desktop parent). Used to block recursive shell drops back onto
+    /// the desktop and to re-file mixed selections instead of spawning duplicate shortcuts.
+    pub(super) from_desktop_shell: bool,
     /// Cache both accepted and rejected shortcuts for this hover (no repeated disk/COM
     /// lookup at mouse-message rate). Dropping the target balances its DragEnter.
     pub(super) shortcut_hover: Option<(PathBuf, Option<dragdrop::ShortcutDropTarget>)>,
@@ -814,8 +825,10 @@ impl FenceDropHandler {
             // A browser usually offers COPY|LINK: Link when it may, else the best it allows.
             DropKind::Url => link_effect(allowed),
             DropKind::Shell => {
-                if on_bin {
-                    // A mail or a Start-menu app cannot be recycled.
+                if on_bin || (self.from_desktop_shell && v.drop_folder(&spot).is_none()) {
+                    // A mail or a Start-menu app cannot be recycled; a desktop-only virtual
+                    // shell drag (This PC / Recycle Bin) must never hand off back to Desktop's
+                    // own drop target on a virtual fence.
                     DropEffect::None
                 } else {
                     shell_effect(key_state, allowed)
@@ -994,9 +1007,12 @@ impl DropHandler for FenceDropHandler {
         let internal = Self::internal().is_some();
         forget_link_folder();
         note_default_drop_effect();
-        // A drag of only the desktop's own items (This PC, OneDrive) has no paths left: it goes
-        // to the shell, which makes their shortcuts.
-        let hdrop = dragdrop::has_hdrop(data).then(|| dropped_paths(data, internal));
+        // A drag off the desktop that mixes virtual items (This PC, Recycle Bin) with real
+        // desktop files may omit `CF_HDROP`; recover real desktop paths from `Shell IDList Array`.
+        let from_desktop_shell = !internal && dragdrop::is_desktop_shell_drag(data);
+        self.from_desktop_shell = from_desktop_shell;
+        let hdrop = (dragdrop::has_hdrop(data) || from_desktop_shell)
+            .then(|| dropped_paths(data, internal));
         self.shortcut_hover = None;
         self.kind = classify_drop(
             internal,
@@ -1341,6 +1357,16 @@ impl DropHandler for FenceDropHandler {
                     let (Some(dest), false) = (dest, bin) else {
                         break 'resolve DropEffect::None;
                     };
+                    // Never hand a desktop-origin Shell IDList drop back to Desktop's own
+                    // IDropTarget: Windows Explorer resolves mixed/namespace drops with Link and
+                    // creates duplicate "(2)" / "- 快捷方式" files directly on the desktop.
+                    if on_desktop && self.from_desktop_shell {
+                        tracing::info!(
+                            folder = %dest.display(),
+                            "desktop shell drag refused on virtual fence to prevent duplicate files"
+                        );
+                        break 'resolve DropEffect::None;
+                    }
                     // What the shell puts on the desktop for a virtual fence is filed into it:
                     // found by comparing the desktop before and after (the shell may still be
                     // copying a large mail, so the names it described count too).
@@ -1529,6 +1555,24 @@ impl DropHandler for FenceDropHandler {
                     let Some(mode) = transfer_mode(effect) else {
                         break 'resolve DropEffect::None;
                     };
+                    // Desktop files dragged off Explorer alongside virtual items (This PC /
+                    // Recycle Bin) arrive with allowed=LINK only. On a virtual fence (plain
+                    // left-drag without Alt/Ctrl+Shift), re-file the existing desktop items into
+                    // the fence instead of creating duplicate shortcuts on the desktop.
+                    let explicit_link = right
+                        || (key_state & dragdrop::MK_ALT != 0)
+                        || (key_state & (dragdrop::MK_CONTROL | dragdrop::MK_SHIFT)
+                            == (dragdrop::MK_CONTROL | dragdrop::MK_SHIFT));
+                    let mode = if on_desktop
+                        && folder.is_none()
+                        && self.from_desktop_shell
+                        && mode == TransferMode::Link
+                        && !explicit_link
+                    {
+                        TransferMode::Move
+                    } else {
+                        mode
+                    };
                     match (folder, folder_paths) {
                         (Some(folder), Some(paths)) => self.queue.push(Command::DropIntoFolder {
                             paths,
@@ -1556,9 +1600,19 @@ impl DropHandler for FenceDropHandler {
                     }
                     // PecoFence moves the files itself: the source is told so, in the two
                     // ways the shell knows (`tell_target_moves`), and must not finish a move
-                    // of its own.
+                    // of its own. For a mixed desktop re-file (allowed=LINK), return None so
+                    // Explorer performs no link/copy side effect on the desktop.
+                    let desktop_refile = on_desktop
+                        && folder.is_none()
+                        && self.from_desktop_shell
+                        && mode == TransferMode::Move
+                        && effect != DropEffect::Move;
                     moves_itself = effect == DropEffect::Move;
-                    effect
+                    if desktop_refile {
+                        DropEffect::None
+                    } else {
+                        effect
+                    }
                 }
             }
         };

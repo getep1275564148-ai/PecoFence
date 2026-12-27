@@ -20,8 +20,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Test core and render
-        run: cargo test --locked -p pecofence-core -p pecofence-render
+      - name: Test core, render, and platform dragdrop
+        run: |
+          cargo test --locked -p pecofence-core -p pecofence-render
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p pecofence-platform --lib dragdrop::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Release build (app + helpers)
         run: |
           cargo build --locked --release -p pecofence -p pecofence-watchdog -p pecofence-shell

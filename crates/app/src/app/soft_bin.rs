@@ -139,7 +139,7 @@ impl App {
             }
         };
         // Blend optional per-fence tint color (「色调」in「设置 › 栅栏 › 外观」).
-        if let Some([r, g, b]) = ov.and_then(|a| a.color_rgb) {
+        if let Some([r, g, b]) = ov.and_then(|a| a.tint_rgb) {
             let mix = 0.42;
             bg.r = bg.r * (1.0 - mix) + (f32::from(r) / 255.0) * mix;
             bg.g = bg.g * (1.0 - mix) + (f32::from(g) / 255.0) * mix;

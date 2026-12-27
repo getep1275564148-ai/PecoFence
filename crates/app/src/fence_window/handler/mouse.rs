@@ -405,6 +405,66 @@ pub(super) fn on_lbuttondown(
             return Some(0);
         }
         let in_content = !v.rolled_up && y >= v.content_y && x >= v.content_x && !v.in_row_below(y);
+        if in_content && v.soft_bin.is_some() {
+            let scale = v.scale();
+            let (cw, ch) = v.content_size_px();
+            let (wd, hd) = (cw as f32 / scale, ch as f32 / scale);
+            let (lx, ly) = ((x - v.content_x) as f32 / scale, (y - v.content_y) as f32 / scale);
+            let hit = v.soft_bin.as_ref().map_or(
+                pecofence_render::soft_bin_ui::SoftBinHit::None,
+                |sb| {
+                    pecofence_render::soft_bin_ui::soft_bin_hit_test(
+                        lx,
+                        ly,
+                        wd,
+                        hd,
+                        sb.rows.len(),
+                        sb.scroll_y,
+                    )
+                },
+            );
+            let mut cmd_to_push: Option<Command> = None;
+            let mut arm_empty_timer = false;
+            if let Some(sb) = v.soft_bin.as_mut() {
+                use pecofence_render::soft_bin_ui::SoftBinHit;
+                match hit {
+                    SoftBinHit::Item(idx) => {
+                        if let Some(row) = sb.rows.get_mut(idx) {
+                            row.selected = !row.selected;
+                        }
+                    }
+                    SoftBinHit::RestoreBtn => {
+                        let ids: Vec<uuid::Uuid> = sb
+                            .rows
+                            .iter()
+                            .filter(|r| r.selected)
+                            .map(|r| r.id)
+                            .collect();
+                        if !ids.is_empty() {
+                            cmd_to_push = Some(Command::SoftBinRestore { ids });
+                        }
+                    }
+                    SoftBinHit::EmptyBtn => {
+                        if !sb.rows.is_empty() && sb.destroy_started.is_none() {
+                            sb.destroy_started = Some(Instant::now());
+                            arm_empty_timer = true;
+                        }
+                    }
+                    SoftBinHit::None => {}
+                }
+            }
+            let _ = v.redraw_soft_bin();
+            drop(guard);
+            if arm_empty_timer {
+                window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
+            }
+            if let Some(cmd) = cmd_to_push {
+                queue.push(cmd);
+            }
+            focus_session(view, hwnd);
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
         if let Some(col) = v.divider_hit(x, y) {
             let start_w = v.column_width(col);
             let (cw, _) = v.content_size_px();
@@ -1107,6 +1167,11 @@ pub(super) fn on_lbuttondblclk(
         if v.chevron_at(x, y) || v.view_button_at(x, y) || v.view_click_again(x, y) {
             return Some(0);
         }
+        // Soft Recycle Bin: double-click inside content is strictly a no-op (never accidental
+        // restore; single-click toggles selection and the pinned bottom bar executes restore).
+        if v.soft_bin.is_some() && !v.rolled_up && y >= v.content_y && x >= v.content_x {
+            return Some(0);
+        }
         // A script row or cell with a `dblaction=` sends it on the second click; a slider of a
         // row of cells takes the second press as it took the first.
         if let Some(cmd) = v
@@ -1357,6 +1422,84 @@ pub(super) fn on_rbuttonup(
         return Some(0);
     }
     v.end_focus_mark();
+    if v.soft_bin.is_some() && !v.rolled_up && y >= v.content_y && x >= v.content_x {
+        let (has_items, selected_ids) = v
+            .soft_bin
+            .as_ref()
+            .map(|sb| {
+                (
+                    !sb.rows.is_empty(),
+                    sb.rows
+                        .iter()
+                        .filter(|r| r.selected)
+                        .map(|r| r.id)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        drop(guard);
+        let menu = PopupMenu::new();
+        let restore_label = if selected_ids.is_empty() {
+            "还原选中".to_string()
+        } else {
+            format!("还原选中 ({})", selected_ids.len())
+        };
+        menu.item(1, &restore_label, false, selected_ids.is_empty());
+        menu.item(2, "全选", false, !has_items);
+        menu.item(3, "取消全选", false, selected_ids.is_empty());
+        menu.separator();
+        menu.item(4, "清空至备份（零硬删）", false, !has_items);
+        menu.item(5, "打开备份文件夹", false, false);
+        menu.windows_11_look();
+        let chosen = menu.show_context(hwnd, pt.x, pt.y);
+        match chosen {
+            1 if !selected_ids.is_empty() => queue.push(Command::SoftBinRestore { ids: selected_ids }),
+            2 => {
+                if let Ok(mut g) = view.try_borrow_mut()
+                    && let Some(v) = g.as_mut()
+                {
+                    if let Some(sb) = v.soft_bin.as_mut() {
+                        for r in &mut sb.rows {
+                            r.selected = true;
+                        }
+                    }
+                    let _ = v.redraw_soft_bin();
+                }
+            }
+            3 => {
+                if let Ok(mut g) = view.try_borrow_mut()
+                    && let Some(v) = g.as_mut()
+                {
+                    if let Some(sb) = v.soft_bin.as_mut() {
+                        for r in &mut sb.rows {
+                            r.selected = false;
+                        }
+                    }
+                    let _ = v.redraw_soft_bin();
+                }
+            }
+            4 if has_items => {
+                let mut arm = false;
+                if let Ok(mut g) = view.try_borrow_mut()
+                    && let Some(v) = g.as_mut()
+                {
+                    if let Some(sb) = v.soft_bin.as_mut()
+                        && sb.destroy_started.is_none()
+                    {
+                        sb.destroy_started = Some(Instant::now());
+                        arm = true;
+                    }
+                    let _ = v.redraw_soft_bin();
+                }
+                if arm {
+                    window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
+                }
+            }
+            5 => queue.push(Command::SoftBinOpenBackups),
+            _ => {}
+        }
+        return Some(0);
+    }
     match v.hit_item(x, y) {
         Some(i) => {
             if !v.selected.contains(&i) {
@@ -1628,6 +1771,22 @@ pub(super) fn on_mousewheel(
                         fence: v.active,
                         larger,
                     });
+                }
+            }
+            return Some(0);
+        }
+        if v.soft_bin.is_some() && !v.rolled_up {
+            let (_, ch) = v.content_size_px();
+            let hd = ch as f32 / v.scale();
+            if let Some(sb) = v.soft_bin.as_mut() {
+                let content_h = pecofence_render::soft_bin_ui::soft_bin_content_height(sb.rows.len());
+                let view_h = pecofence_render::soft_bin_ui::soft_bin_viewport_height(hd);
+                let max_scroll = (content_h - view_h).max(0.0);
+                let step = -(delta as f32 / msg::WHEEL_DELTA as f32) * 48.0;
+                let next = (sb.scroll_y + step).clamp(0.0, max_scroll);
+                if (next - sb.scroll_y).abs() > 0.1 {
+                    sb.scroll_y = next;
+                    let _ = v.redraw_soft_bin();
                 }
             }
             return Some(0);

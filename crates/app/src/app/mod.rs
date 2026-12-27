@@ -103,6 +103,7 @@ mod settings;
 mod shared_folder;
 mod smart;
 mod smart_editor;
+mod soft_bin;
 mod sync;
 mod tabs;
 #[cfg(test)]
@@ -759,6 +760,9 @@ pub struct App {
     undo_waiting: bool,
     /// The 「新建栅栏」 / 「在此显示文件夹…」 buttons after a desktop marquee, with its rectangle.
     marquee_offer: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
+    /// Persistent dual-layer soft recycle bin store and floating drag-time drop dock.
+    soft_bin: pecofence_core::soft_bin::SoftBinStore,
+    soft_bin_dock: Option<crate::soft_bin_dock::SoftBinDock>,
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
@@ -3128,6 +3132,8 @@ impl App {
             undo_notice: None,
             undo_waiting: false,
             marquee_offer: None,
+            soft_bin: soft_bin::open_soft_bin_store(&state.config_path_on_disk()),
+            soft_bin_dock: None,
             marquee_offer_leaving: None,
             offer_ask: None,
             offer_asks: 0,
@@ -3331,6 +3337,7 @@ impl App {
         }
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
+        app.ensure_soft_bin_dock();
         app.sync_theme_watcher();
         // The titles and names the first fences show are laid out on a thread from here on,
         // in the fonts they will have: the fonts' files are opened there. The fonts are set
@@ -5179,6 +5186,17 @@ impl App {
             Command::NewFenceRect(rect) => self.offer_new_fence(rect),
             Command::DesktopSpillClicked { items } => self.spill_to_new_fence(items),
             Command::MarqueeOffer(event) => self.on_marquee_offer(event),
+            Command::SoftBinTrash {
+                paths,
+                items,
+                from_fence,
+            } => self.soft_bin_trash(paths, items, from_fence),
+            Command::SoftBinRestore { ids } => {
+                self.soft_bin_restore(&ids);
+            }
+            Command::SoftBinEmptyToBackup => self.soft_bin_empty_to_backup(),
+            Command::SoftBinOpenBackups => self.soft_bin_open_backups(),
+            Command::CreateSoftBinFence { x, y } => self.create_or_focus_soft_bin_fence(x, y),
             Command::DesktopMarquee(event) => self.on_desktop_marquee(event),
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),
             Command::CancelCut => self.cancel_cut(),

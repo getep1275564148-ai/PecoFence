@@ -439,6 +439,9 @@ pub struct FenceViewState {
     pub(super) note_links: Vec<(usize, usize, [f32; 4])>,
     /// 时钟与日期: the fence shown is a clock; true = with seconds. None = it shows items.
     pub(super) clock: Option<bool>,
+    /// 软回收站: dual-layer zero-hard-delete soft recycle bin fence view.
+    pub(super) soft_bin: Option<SoftBinView>,
+    pub(super) soft_bin_panel: Option<pecofence_render::soft_bin_ui::SoftBinPanel>,
     /// The clock's time and date text sizes (DIPs) as last drawn, and as last logged.
     pub(super) clock_text: (f32, f32),
     pub(super) clock_text_logged: (f32, f32),
@@ -2014,7 +2017,11 @@ impl FenceViewState {
     /// The fence shown is a tool (小工具) in place of items: it takes no drops and no marquee,
     /// and counts no items. Its window can be merged with others like any fence's.
     pub(super) fn shows_tool(&self) -> bool {
-        self.note.is_some() || self.clock.is_some() || self.script.is_some() || self.web.is_some()
+        self.note.is_some()
+            || self.clock.is_some()
+            || self.script.is_some()
+            || self.web.is_some()
+            || self.soft_bin.is_some()
     }
 
     /// 自动高度 acts now: the window follows the height of its icons. While the fence shown is
@@ -2072,9 +2079,10 @@ impl FenceViewState {
         self.chrome.rolled_count_room(&self.rolled_count_caption())
     }
 
-    /// Nothing can be dropped here: a tool fence, or a smart fence (it shows a search).
+    /// Nothing can be dropped here: a tool fence (except the Soft Recycle Bin), or a smart
+    /// fence (it shows a search).
     pub(super) fn takes_no_drops(&self) -> bool {
-        self.shows_tool() || self.refuses_drops
+        (self.shows_tool() && self.soft_bin.is_none()) || self.refuses_drops
     }
 
     /// Arms TIMER_CLOCK for just after the next minute (or second) boundary, or stops it when

@@ -261,6 +261,8 @@ impl FenceWindow {
             script_serial: 0,
             script_fades: Fades::new(motion::FASTER, motion::FASTER, Curve::Linear),
             script_footer_form: "full",
+            soft_bin: None,
+            soft_bin_panel: None,
             note_box_hover: None,
             note_link_hover: None,
             portal_missing: false,
@@ -2554,6 +2556,49 @@ impl FenceWindow {
             if v.clock != clock {
                 v.clock = clock;
                 v.arm_clock();
+                let _ = v.redraw();
+            }
+        });
+    }
+
+    /// Returns the IDs currently selected inside the Soft Recycle Bin fence view.
+    pub fn soft_bin_selected(&self) -> HashSet<uuid::Uuid> {
+        let Ok(guard) = self.view.try_borrow() else {
+            return HashSet::new();
+        };
+        guard
+            .as_ref()
+            .and_then(|v| v.soft_bin.as_ref())
+            .map(|sb| {
+                sb.rows
+                    .iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 软回收站: sets or clears the dual-layer soft recycle bin view on this fence window.
+    pub fn set_soft_bin(&self, mut soft_bin: Option<SoftBinView>) {
+        self.with_view(|v| {
+            if let Some(sb) = soft_bin.as_mut() {
+                v.scroll_restore = None;
+                if let Some(prev) = v.soft_bin.as_ref() {
+                    let (_, ch) = v.content_size_px();
+                    let h_dip = ch as f32 / v.scale();
+                    let content_h = pecofence_render::soft_bin_ui::soft_bin_content_height(sb.rows.len());
+                    let view_h = pecofence_render::soft_bin_ui::soft_bin_viewport_height(h_dip);
+                    let max_scroll = (content_h - view_h).max(0.0);
+                    sb.scroll_y = prev.scroll_y.clamp(0.0, max_scroll);
+                    sb.hover = prev.hover;
+                }
+            } else {
+                window::kill_timer(v.hwnd, TIMER_SOFT_BIN_EMPTY);
+            }
+            let had = v.soft_bin.is_some();
+            v.soft_bin = soft_bin;
+            if had || v.soft_bin.is_some() {
                 let _ = v.redraw();
             }
         });

@@ -60,6 +60,30 @@ pub fn own_file_op_started() {
     OWN_FILE_OPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub(crate) use dnd::internal_drag_snapshot;
+
+/// One item displayed inside the persistent Global Soft Recycle Bin fence.
+#[derive(Clone)]
+pub struct SoftBinRowView {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub subtitle: String,
+    pub icon_key: String,
+    pub icon: Option<Rc<Image>>,
+    pub is_folder: bool,
+    pub selected: bool,
+}
+
+/// View state of a fence currently showing `FenceTool::SoftBin`.
+#[derive(Clone)]
+pub struct SoftBinView {
+    pub rows: Vec<SoftBinRowView>,
+    pub footer_summary: String,
+    pub scroll_y: f32,
+    pub hover: pecofence_render::soft_bin_ui::SoftBinHit,
+    pub destroy_started: Option<Instant>,
+}
+
 /// Live wallpaper frames while real-time rendering shows them: one entry per monitor whose
 /// live wallpaper has a frame. Shared with every fence window.
 #[derive(Default)]

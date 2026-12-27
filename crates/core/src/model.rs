@@ -546,6 +546,9 @@ pub enum FenceTool {
     /// 脚本栅栏: the text a script of the user's prints (`Config::scripts`), run on an interval
     /// or kept running.
     Script,
+    /// 软回收站: dual-layer zero-hard-delete soft recycle bin fence with single-click toggle
+    /// selection and pinned Restore / Empty-to-Backup action bar.
+    SoftBin,
 }
 
 impl FenceTool {
@@ -2724,6 +2727,7 @@ impl Config {
                     FenceTool::Note => "notes",
                     FenceTool::Clock => "clock",
                     FenceTool::Script => example(&self.scripts.get(&fence)?.path)?,
+                    FenceTool::SoftBin => return None,
                 };
                 Some(PluginMove { fence, plugin })
             })

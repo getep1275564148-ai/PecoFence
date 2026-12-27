@@ -52,6 +52,39 @@ pub(super) fn on_mousemove(
     v.note_lock_drag((pt.x, pt.y));
     v.forget_arrow_click((pt.x, pt.y));
     v.forget_view_rest((pt.x, pt.y));
+    if !v.rolled_up && v.soft_bin.is_some() && y >= v.content_y && x >= v.content_x {
+        let scale = v.scale();
+        let (cw, ch) = v.content_size_px();
+        let (wd, hd) = (cw as f32 / scale, ch as f32 / scale);
+        let (lx, ly) = ((x - v.content_x) as f32 / scale, (y - v.content_y) as f32 / scale);
+        let mut changed = false;
+        let mut hit = pecofence_render::soft_bin_ui::SoftBinHit::None;
+        if let Some(sb) = v.soft_bin.as_mut() {
+            hit = pecofence_render::soft_bin_ui::soft_bin_hit_test(
+                lx,
+                ly,
+                wd,
+                hd,
+                sb.rows.len(),
+                sb.scroll_y,
+            );
+            if sb.hover != hit {
+                sb.hover = hit;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = v.redraw_soft_bin();
+        }
+        let cursor = if hit != pecofence_render::soft_bin_ui::SoftBinHit::None {
+            StandardCursor::Hand
+        } else {
+            StandardCursor::Arrow
+        };
+        drop(guard);
+        window::set_standard_cursor(cursor);
+        return Some(0);
+    }
     if v.marquee.is_some() {
         // Pointer outside the item area: auto-scroll per frame while the
         // button is down (`marquee_autoscroll` in `tick`).

@@ -33,6 +33,8 @@ const CMD_NEW_SMART: u32 = 30;
 const CMD_UPDATE: u32 = 31;
 /// 「恢复右键菜单里的 Windows 菜单项」, while they are off after three ends of the shell helper.
 const CMD_WINDOWS_MENU_ON: u32 = 32;
+/// 打开或新建「软回收站」栅栏 (PoC-2 dual-layer soft recycle bin).
+const CMD_SOFT_BIN: u32 = 33;
 const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
 /// Canonical verb of Windows' 打开文件所在的位置 on a shortcut (its target's folder).
@@ -707,6 +709,8 @@ impl App {
             .icon(glyph::NOTE);
             self.add_new_tool(&menu, CMD_NEW_TOOL);
         }
+        menu.item(CMD_SOFT_BIN, "打开 / 新建软回收站", false, false)
+            .icon(glyph::DELETE);
         menu.submenu(
             pecofence_core::i18n::text("在桌面显示文件夹"),
             Self::show_folder_submenu(CMD_SHOW_FOLDER),
@@ -803,6 +807,7 @@ impl App {
             CMD_PEEK => self.queue.push(Command::TogglePeek),
             CMD_NEW_FENCE => self.queue.push(Command::NewFence { x, y: y - 300 }),
             CMD_NEW_NOTE => self.new_plugin_fence("notes", x, y - 300),
+            CMD_SOFT_BIN => self.queue.push(Command::CreateSoftBinFence { x, y: y - 300 }),
             c if (CMD_NEW_TOOL..CMD_NEW_TOOL + TOOL_MENU_ENTRIES).contains(&c) => {
                 self.new_tool_command(c - CMD_NEW_TOOL, x, y - 300)
             }

@@ -777,6 +777,25 @@ pub enum Command {
     TogglePeek,
     /// End the peek; the reason (a fixed text) goes to the log.
     EndPeek(&'static str),
+    /// Move dropped icons/files into the dual-layer soft recycle bin (zero hard-delete).
+    SoftBinTrash {
+        paths: Vec<PathBuf>,
+        items: Vec<ItemId>,
+        from_fence: Option<FenceId>,
+    },
+    /// Restore selected entries from the soft recycle bin back to their original paths & fences.
+    SoftBinRestore {
+        ids: Vec<uuid::Uuid>,
+    },
+    /// Move all items currently in the soft recycle bin into a timestamped backup directory.
+    SoftBinEmptyToBackup,
+    /// Open the soft recycle bin's timestamped backup directory in Explorer.
+    SoftBinOpenBackups,
+    /// Create or focus the persistent Global Soft Recycle Bin fence.
+    CreateSoftBinFence {
+        x: i32,
+        y: i32,
+    },
     /// A window of the Peek (the search box, a dimmer) lost the keyboard to a window of another
     /// thread, which Windows does not name with the message (`App::peek_keyboard_left`).
     PeekKeyboardLeft,

@@ -616,6 +616,33 @@ impl FenceWindow {
                         timers::on_timer_tab_hover(h, hwnd, wparam, lparam)
                     }
                     msg::WM_TIMER if wparam == TIMER_CLOCK => timers::on_timer_clock(h),
+                    msg::WM_TIMER if wparam == TIMER_SOFT_BIN_EMPTY => {
+                        let done = if let Ok(mut guard) = h.view.try_borrow_mut()
+                            && let Some(v) = guard.as_mut()
+                        {
+                            let finished = v
+                                .soft_bin
+                                .as_ref()
+                                .and_then(|sb| sb.destroy_started)
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(220));
+                            if finished {
+                                if let Some(sb) = v.soft_bin.as_mut() {
+                                    sb.destroy_started = None;
+                                }
+                                true
+                            } else {
+                                let _ = v.redraw_soft_bin();
+                                false
+                            }
+                        } else {
+                            true
+                        };
+                        if done {
+                            window::kill_timer(hwnd, TIMER_SOFT_BIN_EMPTY);
+                            h.queue.push(Command::SoftBinEmptyToBackup);
+                        }
+                        Some(0)
+                    }
                     msg::WM_TIMER if wparam == TIMER_NAME_BOX => timers::on_timer_name_box(h, hwnd),
                     msg::WM_TIMER if wparam == TIMER_ACTIVE_SYNC => {
                         timers::on_timer_active_sync(h, hwnd, false)

@@ -568,6 +568,7 @@ impl App {
             for w in self.fences.values() {
                 w.redraw_if_pending_icons();
             }
+            self.refresh_soft_bin_views();
         }
         if let Some(d) = next_retry {
             // Failed extractions waiting for another attempt, or the next re-check pass: come

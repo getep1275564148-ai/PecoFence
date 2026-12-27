@@ -111,6 +111,10 @@ pub(super) enum UndoStep {
         change: Box<pecofence_core::TabDetach>,
         settled: bool,
     },
+    /// Items moved into the dual-layer soft recycle bin: Ctrl+Z restores the whole batch.
+    SoftBinTrash {
+        ids: Vec<uuid::Uuid>,
+    },
 }
 
 /// What the notice's 撤销 undoes.
@@ -153,12 +157,13 @@ impl UndoStep {
             Self::Shell { what, .. } | Self::Permanent { what } => what,
             Self::Merged { .. } => "merge into tabs",
             Self::Split { .. } => "tab split out",
+            Self::SoftBinTrash { .. } => "soft recycle bin",
         }
     }
 }
 
 impl App {
-    fn push_undo(&mut self, step: UndoStep) {
+    pub(super) fn push_undo(&mut self, step: UndoStep) {
         tracing::info!(
             kind = step.kind(),
             depth = self.undo.len() + 1,
@@ -870,6 +875,7 @@ impl App {
                 before,
             } => usize::from(self.undo_merge(fence, &tabs, before)),
             UndoStep::Split { change, .. } => usize::from(self.undo_split(*change)),
+            UndoStep::SoftBinTrash { ids } => self.soft_bin_restore(&ids),
         };
         tracing::info!(kind, from, done, left = self.undo.len(), "undone");
         if done > 0 {

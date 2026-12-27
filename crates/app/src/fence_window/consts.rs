@@ -84,6 +84,8 @@ pub(super) const TIMER_MOVE_RBUTTON: usize = 46;
 pub(super) const TIMER_HOVER_SELECT: usize = 47;
 /// 时钟与日期: redraws a clock fence at the next minute (or second) boundary.
 pub(super) const TIMER_CLOCK: usize = 48;
+/// 软回收站: steps the lightweight 220 ms shrink-fade destroy animation on 「清空至备份」.
+pub(super) const TIMER_SOFT_BIN_EMPTY: usize = 55;
 /// A fence just made has faded in (167 ms): its name box opens (`rename_after_fade_in`).
 pub(super) const TIMER_NAME_BOX: usize = 49;
 /// The activation went away while a file operation of PecoFence's own ran, and the selection

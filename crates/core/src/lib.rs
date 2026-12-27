@@ -23,6 +23,7 @@ pub mod script_output;
 pub mod second_start;
 pub mod signin_task;
 pub mod smart;
+pub mod soft_bin;
 pub mod text_edit;
 pub mod type_filter;
 pub mod updates;

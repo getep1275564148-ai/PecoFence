@@ -3307,6 +3307,64 @@ impl FenceViewState {
         Ok(())
     }
 
+    /// 软回收站: scrollable list of soft-deleted items + pinned Restore / Empty-to-Backup bar.
+    pub(super) fn redraw_soft_bin(&mut self) -> Result<()> {
+        if self.soft_bin.is_none() {
+            return Ok(());
+        }
+        if self.soft_bin_panel.is_none() {
+            self.soft_bin_panel =
+                pecofence_render::soft_bin_ui::SoftBinPanel::new(crate::notice::locale()).ok();
+        }
+        let Some(panel) = self.soft_bin_panel.as_ref() else {
+            return Ok(());
+        };
+        let Some(sb) = self.soft_bin.as_ref() else {
+            return Ok(());
+        };
+        let theme = self
+            .material_foreground()
+            .with_label_color(self.behavior.label_color.get());
+        let drop_hl = self.drop_wash.value_at(Instant::now());
+        let destroy_progress = sb
+            .destroy_started
+            .map(|t| (t.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        let selected_count = sb.rows.iter().filter(|r| r.selected).count();
+        let draw_rows: Vec<pecofence_render::soft_bin_ui::SoftBinDrawRow<'_>> = sb
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| pecofence_render::soft_bin_ui::SoftBinDrawRow {
+                name: &r.name,
+                subtitle: &r.subtitle,
+                icon_key: &r.icon_key,
+                icon: r.icon.as_deref(),
+                is_folder: r.is_folder,
+                selected: r.selected,
+                hovered: sb.hover == pecofence_render::soft_bin_ui::SoftBinHit::Item(i),
+            })
+            .collect();
+        let draw = pecofence_render::soft_bin_ui::SoftBinDraw {
+            rows: &draw_rows,
+            selected_count,
+            footer_summary: &sb.footer_summary,
+            scroll_y: sb.scroll_y,
+            hover: sb.hover,
+            drop_highlight: drop_hl,
+            destroy_progress,
+        };
+        let mut bitmaps = self.bitmaps.borrow_mut();
+        let ok = self
+            .content_panel
+            .draw_ex(self.dpi, |session, _clip, wd, hd| {
+                panel.draw(session, &theme, &mut bitmaps, wd, hd, &draw)
+            })?;
+        drop(bitmaps);
+        self.note_draw_result(ok);
+        Ok(())
+    }
+
     pub(super) fn redraw_content(&mut self) -> Result<()> {
         let drawn = self.draw_content();
         self.note_redraw(true, drawn)
@@ -3342,6 +3400,9 @@ impl FenceViewState {
         }
         if self.clock.is_some() {
             return self.redraw_clock();
+        }
+        if self.soft_bin.is_some() {
+            return self.redraw_soft_bin();
         }
         if self.script.is_some() {
             return self.redraw_script();

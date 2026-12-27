@@ -37,6 +37,16 @@ thread_local! {
     pub(super) static ROW_DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Snapshot of the currently active internal icon drag, if any (used by the floating soft-bin
+/// trash dock so it routes straight into `Command::SoftBinTrash`).
+pub(crate) fn internal_drag_snapshot() -> Option<(FenceId, Vec<ItemId>, Vec<PathBuf>)> {
+    INTERNAL_DRAG.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|d| (d.from, d.items.clone(), d.paths.clone()))
+    })
+}
+
 /// What a drag would hit at a screen point inside this window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct DropSpot {
@@ -779,6 +789,30 @@ impl FenceDropHandler {
             })
             .flatten();
         v.drag_over_tab(over_tab);
+        if v.soft_bin.is_some() && !over_other_tab(v, pt.x, pt.y) {
+            let effect = if self.kind == DropKind::Files {
+                dragdrop::resolve(DropEffect::Move, allowed)
+            } else {
+                DropEffect::None
+            };
+            if effect != DropEffect::None {
+                v.apply_drop_feedback(Some(DropSpot::default()));
+            } else {
+                v.apply_drop_feedback(None);
+            }
+            v.update_drag_dwell(self.behavior.hover_peek.get());
+            return Feedback {
+                effect,
+                description: (effect != DropEffect::None).then(|| {
+                    (
+                        DropImage::Move,
+                        "移入 %1",
+                        "软回收站".to_string(),
+                    )
+                }),
+                hwnd: v.hwnd,
+            };
+        }
         if v.plugin_drop.is_some() && !over_other_tab(v, pt.x, pt.y) {
             let effect = plugin_effect(self.kind, allowed);
             let title = v.title.clone();
@@ -1188,6 +1222,44 @@ impl DropHandler for FenceDropHandler {
         }
         let kind = std::mem::replace(&mut self.kind, DropKind::None);
         let internal = Self::internal();
+        let soft_bin_target = self
+            .view
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut g| {
+                let v = g
+                    .as_mut()
+                    .filter(|v| v.soft_bin.is_some() && !over_other_tab(v, pt.x, pt.y))?;
+                v.apply_drop_feedback(None);
+                Some(v.hwnd)
+            })
+            .is_some();
+        if soft_bin_target {
+            if let Some(d) = internal {
+                self.queue.push(Command::SoftBinTrash {
+                    paths: d.paths,
+                    items: d.items,
+                    from_fence: Some(d.from),
+                });
+            } else if kind == DropKind::Files {
+                let paths = dropped_paths(data, false);
+                if !paths.is_empty() {
+                    self.queue.push(Command::SoftBinTrash {
+                        paths,
+                        items: Vec::new(),
+                        from_fence: None,
+                    });
+                    if allowed & DropEffect::Move.to_raw() != 0 {
+                        dragdrop::tell_target_moves(data);
+                    }
+                }
+            }
+            self.forget_data(false);
+            if let Some(h) = &self.helper {
+                h.drop(data, pt, DropEffect::None);
+            }
+            return DropEffect::None;
+        }
         let plugin = self.view.try_borrow_mut().ok().and_then(|mut g| {
             let v = (g.as_mut())
                 .filter(|v| v.plugin_drop.is_some() && !over_other_tab(v, pt.x, pt.y))?;

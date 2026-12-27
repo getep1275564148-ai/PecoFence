@@ -168,6 +168,8 @@ pub(super) enum NewTool {
     Clock,
     /// A script fence running this file.
     Script(String),
+    /// Persistent dual-layer Soft Recycle Bin fence.
+    SoftBin,
 }
 
 impl NewTool {
@@ -176,6 +178,7 @@ impl NewTool {
             Self::Note(_) => FenceTool::Note,
             Self::Clock => FenceTool::Clock,
             Self::Script(_) => FenceTool::Script,
+            Self::SoftBin => FenceTool::SoftBin,
         }
     }
 }
@@ -219,11 +222,13 @@ impl App {
             FenceTool::Note => (280.0, 240.0),
             FenceTool::Clock => (240.0, 140.0),
             FenceTool::Script => (280.0, 160.0),
+            FenceTool::SoftBin => (280.0, 300.0),
         };
         let rect = rect.unwrap_or_else(|| self.place_new_tool(w, h, x, y));
         let default_title = match &tool {
             NewTool::Note(_) => pecofence_core::i18n::text("便签").to_string(),
             NewTool::Clock => pecofence_core::i18n::text("时钟").to_string(),
+            NewTool::SoftBin => "软回收站".to_string(),
             // The title the script asks for, else its file name.
             NewTool::Script(path) => crate::scripts::title_of(std::path::Path::new(path))
                 .or_else(|| {
@@ -472,6 +477,10 @@ impl App {
         w.set_note(note.map(str::to_string));
         let seconds = self.state.config.settings.tools.clock_seconds;
         w.set_clock((tool == Some(FenceTool::Clock) && !off).then_some(seconds));
+        w.set_soft_bin(
+            (tool == Some(FenceTool::SoftBin))
+                .then(|| self.build_soft_bin_view(&w.soft_bin_selected())),
+        );
         let web = (tool == Some(FenceTool::Script))
             .then(|| self.web_plugin_of(shown))
             .flatten();

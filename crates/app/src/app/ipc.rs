@@ -1125,6 +1125,7 @@ impl App {
                             pecofence_core::FenceTool::Note => "note",
                             pecofence_core::FenceTool::Clock => "clock",
                             pecofence_core::FenceTool::Script => "script",
+                            pecofence_core::FenceTool::SoftBin => "softBin",
                         }
                     ))
                     .hint("fence list shows each fence's tool"));
@@ -1903,6 +1904,7 @@ impl App {
                 pecofence_core::FenceTool::Note => "note".to_string(),
                 pecofence_core::FenceTool::Clock => "clock".to_string(),
                 pecofence_core::FenceTool::Script => "script".to_string(),
+                pecofence_core::FenceTool::SoftBin => "softBin".to_string(),
             }),
             note_text: self.state.note_text(f.id).map(str::to_string),
             script: self.script_dto(f.id),

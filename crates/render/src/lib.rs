@@ -43,6 +43,7 @@ pub mod name_pictures;
 pub mod notice;
 pub mod painted;
 pub mod panel;
+pub mod soft_bin_ui;
 pub mod stack;
 pub mod text;
 pub mod text_shadow;

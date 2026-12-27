@@ -3049,6 +3049,7 @@ impl App {
         );
 
         let plugins = plugins::Plugins::load(&state.config_path_on_disk());
+        let soft_bin = soft_bin::open_soft_bin_store(&state.config_path_on_disk());
         let wallpaper_reader =
             WallpaperReader::start(control.hwnd(), args.wallpaper_override.clone());
         // Windows' entries are off from the start while the marker of three deaths is there.
@@ -3132,7 +3133,7 @@ impl App {
             undo_notice: None,
             undo_waiting: false,
             marquee_offer: None,
-            soft_bin: soft_bin::open_soft_bin_store(&state.config_path_on_disk()),
+            soft_bin,
             soft_bin_dock: None,
             marquee_offer_leaving: None,
             offer_ask: None,

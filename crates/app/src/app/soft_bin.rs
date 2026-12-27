@@ -130,7 +130,7 @@ impl App {
                 };
                 let icon = match icons.get(&icon_key_model, &e.stored_path, 32, 96, false) {
                     crate::icons::Lookup::Ready(img) => img,
-                    crate::icons::Lookup::Pending | crate::icons::Lookup::Failed => None,
+                    crate::icons::Lookup::Pending => None,
                 };
                 SoftBinRowView {
                     id: e.id,
@@ -200,8 +200,10 @@ impl App {
         };
 
         for id in &items {
-            if let Some(item) = self.state.config.items.get(id) {
-                let p = PathBuf::from(&item.path);
+            if let Some(item) = self.state.config.items.get(id)
+                && let Some(raw_path) = item.path.as_deref()
+            {
+                let p = PathBuf::from(raw_path);
                 let key = p.to_string_lossy().to_lowercase();
                 if seen.insert(key) {
                     let owner = from_fence.or_else(|| fence_of_item(*id));

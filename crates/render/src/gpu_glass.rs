@@ -11,6 +11,8 @@ use windows_core::{Interface, Result};
 /// How much Liquid Glass frosts a live wallpaper frame, in DIPs. The still path applies the
 /// same blur on the CPU (`MonitorRecipe::show_live`).
 pub const LIVE_FROST_DIP: f32 = 3.0;
+/// Creamy frosted Liquid Glass blur for still wallpapers (applied on GPU only on redraw; 0% GPU at rest).
+pub const STILL_FROST_DIP: f32 = 10.0;
 
 /// A live wallpaper window's latest frame, on the renderer's Direct3D device.
 #[derive(Clone, Copy, Debug)]
@@ -302,11 +304,11 @@ pub struct Stats {
 
 /// kube.io's SVG chain: displace the backdrop once, let a strongly saturated copy of the
 /// refracted backdrop show through the specular ring, then light the ring itself.
-const RIM_SATURATION: f32 = 6.0;
+const RIM_SATURATION: f32 = 4.2;
 /// The most a plate's lens map is stretched or squeezed in height while a title row glides
 /// (`GpuGlass::draw`'s `rest_h`): a 36 DIP row over a plate 150 DIP high or more.
 const MAX_STRETCH: f32 = 1.33;
-const RIM_LIGHT: f32 = 0.4;
+const RIM_LIGHT: f32 = 0.62;
 
 /// feColorMatrix `saturate` (Rec. 709 luma weights) in D2D's input-row layout.
 fn saturation_matrix(s: f32) -> [f32; 20] {
@@ -345,6 +347,7 @@ struct Effects {
     displace: b::ID2D1Effect,
     light: b::ID2D1Effect,
     output: b::ID2D1Effect,
+    plate_brush: b::ID2D1ImageBrush,
     surface: Rc<Wallpaper>,
     /// Resample the lens map and the ring to the lens drawn (`geometry`).
     map_border: b::ID2D1Effect,
@@ -382,6 +385,7 @@ impl Effects {
             b::D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
             b::D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
         )?;
+        scalar(&frost, b::D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 0.0)?;
         let live_transform = effect(&b::CLSID_D2D12DAffineTransform)?;
         let displace = effect(&b::CLSID_D2D1DisplacementMap)?;
         enumeration(
@@ -423,9 +427,20 @@ impl Effects {
         )?;
         let map_scale = effect(&b::CLSID_D2D12DAffineTransform)?;
         let ring_scale = effect(&b::CLSID_D2D12DAffineTransform)?;
-        unsafe {
-            position.SetInput(0, &border.GetOutput()?, true);
+        let plate_props = b::D2D1_IMAGE_BRUSH_PROPERTIES {
+            sourceRectangle: b::D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: 1.0,
+                bottom: 1.0,
+            },
+            extendModeX: b::D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: b::D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: b::D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let plate_brush = unsafe {
             frost.SetInput(0, &border.GetOutput()?, true);
+            position.SetInput(0, &frost.GetOutput()?, true);
             displace.SetInput(0, &position.GetOutput()?, true);
             saturate.SetInput(0, &displace.GetOutput()?, true);
             rim.SetInput(0, &saturate.GetOutput()?, true);
@@ -438,18 +453,20 @@ impl Effects {
             displace.SetInput(1, &map_scale.GetOutput()?, true);
             rim.SetInput(1, &ring_scale.GetOutput()?, true);
             light.SetInput(0, &ring_scale.GetOutput()?, true);
-        }
+            context.CreateImageBrush(&output.GetOutput()?, &plate_props, None)?
+        };
         Ok(Self {
             source: None,
             border,
             live_transform,
             frost,
             live_mode: false,
-            frost_sigma: None,
+            frost_sigma: Some(0.0f32.to_bits()),
             position,
             displace,
             light,
             output,
+            plate_brush,
             surface: Rc::new(Wallpaper {
                 image: unsafe { composite.GetOutput()? },
             }),
@@ -844,9 +861,6 @@ impl GpuGlass {
                         effects
                             .border
                             .SetInput(0, &effects.live_transform.GetOutput()?, true);
-                        effects
-                            .position
-                            .SetInput(0, &effects.frost.GetOutput()?, true);
                     }
                     effects.source = None;
                     effects.live_mode = true;
@@ -862,11 +876,9 @@ impl GpuGlass {
                     unsafe { effects.border.SetInput(0, &source.image, true) };
                     effects.source = Some(source);
                 }
+                effects.set_frost(STILL_FROST_DIP * scale)?;
                 if effects.live_mode {
                     unsafe {
-                        effects
-                            .position
-                            .SetInput(0, &effects.border.GetOutput()?, true);
                         // The frame's texture belongs to a stream that may have ended.
                         effects
                             .live_transform
@@ -922,14 +934,28 @@ impl GpuGlass {
             right: w as f32,
             bottom: h as f32,
         };
+        let bounds = b::D2D_RECT_F {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + w as f32,
+            bottom: origin.y + h as f32,
+        };
+        let r_px = (radius * scale).min((w as f32).min(h as f32) * 0.5).max(0.0);
+        let round = b::D2D1_ROUNDED_RECT {
+            rect: bounds,
+            radiusX: r_px,
+            radiusY: r_px,
+        };
+        // FillRoundedRectangle uses Direct2D per-primitive sub-pixel antialiasing instead of
+        // relying on DWM's hard CompositionGeometricClip to slice a rectangular DrawImage.
         unsafe {
-            context.DrawImage(
-                &effects.output.GetOutput()?,
-                Some(&origin),
-                Some(&area),
-                b::D2D1_INTERPOLATION_MODE_LINEAR,
-                b::D2D1_COMPOSITE_MODE_SOURCE_OVER,
-            );
+            effects.plate_brush.SetSourceRectangle(&area);
+            effects
+                .plate_brush
+                .SetTransform(&windows_numerics::Matrix3x2::translation(
+                    origin.x, origin.y,
+                ));
+            context.FillRoundedRectangle(&round, &effects.plate_brush);
         }
         self.stats.frames += 1;
         Ok(())

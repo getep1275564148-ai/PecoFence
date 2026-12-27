@@ -1343,7 +1343,17 @@ impl AppState {
         inbox.desktop_layout = true;
         inbox.free_placement = true;
         fences.push(inbox);
-        self.config.rules = RuleSet::default_presets(ids[0], ids[1], ids[2]);
+        // Custom default: start in enhanced Liquid Glass, keep new desktop files on the desktop
+        // until the user opts into auto-sorting rules, and disable background update/telemetry pings.
+        self.config.settings.theme_style = pecofence_core::ThemeStyle::LiquidGlass;
+        self.config.settings.auto_check_updates = false;
+        self.config.settings.usage_stats = false;
+        let mut rules = RuleSet::default_presets(ids[0], ids[1], ids[2]);
+        rules.keep_updated = false;
+        for rule in &mut rules.list {
+            rule.enabled = false;
+        }
+        self.config.rules = rules;
         fences
     }
 

@@ -1683,16 +1683,23 @@ impl FenceViewState {
         // A row at the bottom is folded away there: the shape ends above it.
         let below = self.title_below();
         let top = if below { -up } else { inset - up };
+        let radius = if self.plate_alpha > 0.0 {
+            self.theme.corner_radius * self.scale()
+        } else {
+            0.0
+        };
+        let aa_self_round =
+            self.theme.liquid_glass && !self.strip_shows() && inset == 0 && self.roll_anim.is_none();
         if self.strip_shows() {
             self.clip_strip(&self.root, w, h)?;
+        } else if aa_self_round {
+            // Liquid Glass paints its own premultiplied antialiased rounded plate in Direct2D;
+            // clearing the hard DWM clip on `root` eliminates corner stair-stepping while keeping
+            // scrolled content clipped inside `content_layer`.
+            self.motion.clear_clip(&self.root)?;
         } else {
             // While no plate shows (像桌面一样排列, 全透明 at rest) there is nothing to round: a big
             // corner cut the highlight of the first icon or row.
-            let radius = if self.plate_alpha > 0.0 {
-                self.theme.corner_radius * self.scale()
-            } else {
-                0.0
-            };
             self.motion.clip_rounded_at(
                 &self.root,
                 (0.0, top as f32),
@@ -1704,17 +1711,29 @@ impl FenceViewState {
         // The content of such a fence ends where the row begins, also while a height animation
         // keeps its surface at the open size (under a row at the top that surface runs out of
         // the window's lower edge).
-        let cut = below.then(|| (w, (h - self.head_px()).max(0)));
-        if self.content_cut.replace(cut) != cut {
-            match cut {
-                Some((wide, tall)) => self.motion.clip_rounded_at(
-                    &self.content_layer,
-                    (0.0, 0.0),
-                    wide as f32,
-                    tall as f32,
-                    0.0,
-                )?,
-                None => self.motion.clear_clip(&self.content_layer)?,
+        if aa_self_round {
+            let content_h = if below { (h - self.head_px()).max(0) } else { h };
+            self.content_cut.set(Some((-1, -1)));
+            self.motion.clip_rounded_at(
+                &self.content_layer,
+                (0.0, 0.0),
+                w as f32,
+                content_h as f32,
+                radius,
+            )?;
+        } else {
+            let cut = below.then(|| (w, (h - self.head_px()).max(0)));
+            if self.content_cut.replace(cut) != cut {
+                match cut {
+                    Some((wide, tall)) => self.motion.clip_rounded_at(
+                        &self.content_layer,
+                        (0.0, 0.0),
+                        wide as f32,
+                        tall as f32,
+                        0.0,
+                    )?,
+                    None => self.motion.clear_clip(&self.content_layer)?,
+                }
             }
         }
         // A fence that keeps its bottom edge: what is drawn for `h` stands on the window's

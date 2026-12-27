@@ -1435,10 +1435,17 @@ fn draw_plate(
                 let fill = session.create_solid_brush(with_alpha(fallback, plate_a))?;
                 session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &fill);
             } else {
-                let mut c = theme.glass_layer_fill;
+                let mut c = if theme.glass_layer_fill.a < 0.05 {
+                    match theme.mode {
+                        crate::ThemeMode::Dark => ColorF::from_rgba8(0x12, 0x16, 0x22, 0x38),
+                        crate::ThemeMode::Light => ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E),
+                    }
+                } else {
+                    theme.glass_layer_fill
+                };
                 c.a *= opacity.min(1.0) * plate_a;
                 let layer = session.create_solid_brush(c)?;
-                session.fill_rect(&outer, &layer);
+                session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &layer);
             }
         }
         Backdrop::MicaLike(crop) if crop.image.width > 0 && crop.image.height > 0 => {
@@ -1447,7 +1454,7 @@ fn draw_plate(
             let mut c = theme.layer_fill;
             c.a *= opacity.min(1.0) * plate_a;
             let layer = session.create_solid_brush(c)?;
-            session.fill_rect(&outer, &layer);
+            session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &layer);
         }
         Backdrop::Glass(crop, scale) if crop.image.width > 0 && crop.image.height > 0 => {
             let bitmap = if theme.liquid_glass {
@@ -1479,7 +1486,7 @@ fn draw_plate(
             let mut c = theme.glass_layer_fill;
             c.a *= opacity.min(1.0) * plate_a;
             let layer = session.create_solid_brush(c)?;
-            session.fill_rect(&outer, &layer);
+            session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &layer);
             // Acrylic grain: tile the noise texture at exactly one texel per device pixel.
             if !theme.liquid_glass {
                 let tile = crate::backdrop::noise_tile();
@@ -1598,22 +1605,21 @@ fn draw_plate(
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
     let rim_rect = px.ring(shape, radius);
     if sampled_material && theme.liquid_glass {
-        // The GPU material lights its own rim (kube's specular ring).
-        if !matches!(backdrop, Backdrop::GpuGlass { .. }) {
-            let saved = session.transform();
-            session.set_transform(&(Matrix3x2::translation(0.0, plate_top) * saved));
-            let drawn = crate::liquid_glass::draw_reflection(
-                session,
-                theme,
-                scale,
-                width,
-                outer.height(),
-                pill_a,
-                opacity,
-            );
-            session.set_transform(&saved);
-            drawn?;
-        }
+        // Draw crisp device-resolution specular bevel and directional glass sheen over both
+        // GPU and CPU liquid glass plates for smooth antialiased outer rims.
+        let saved = session.transform();
+        session.set_transform(&(Matrix3x2::translation(0.0, plate_top) * saved));
+        let drawn = crate::liquid_glass::draw_reflection(
+            session,
+            theme,
+            scale,
+            width,
+            outer.height(),
+            pill_a,
+            opacity,
+        );
+        session.set_transform(&saved);
+        drawn?;
     } else if sampled_material {
         let rim = bitmaps.linear_gradient(
             session,

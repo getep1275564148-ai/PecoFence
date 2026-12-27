@@ -1,0 +1,42 @@
+name: PoC Portable Build
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [my-custom]
+  workflow_dispatch:
+
+jobs:
+  poc-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test core and render
+        run: cargo test --locked -p pecofence-core -p pecofence-render
+      - name: Release build (app + helpers)
+        run: |
+          cargo build --locked --release -p pecofence -p pecofence-watchdog -p pecofence-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p pecofence-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package portable ZIP
+        shell: pwsh
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: ./scripts/make-windows.ps1 -SkipBuild -TargetDir target -Format Portable -Repository $env:PACKAGE_REPOSITORY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pecofence-poc-portable
+          if-no-files-found: error
+          path: |
+            dist/pecofence-v*-x64-portable.zip
+            dist/pecofence-v*-x64-portable.zip.sha256

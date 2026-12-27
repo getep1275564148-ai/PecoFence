@@ -1141,7 +1141,62 @@ impl App {
                 "titleIcon": !f.hide_title_icon,
             })
         });
-        serde_json::json!({
+        let glass_material = match h.appearance.as_ref().and_then(|a| a.material) {
+            None => "follow",
+            Some(pecofence_core::FenceMaterial::LiquidGlass) => "liquidGlass",
+            Some(pecofence_core::FenceMaterial::Frosted) => "frosted",
+            Some(pecofence_core::FenceMaterial::Acrylic) => "acrylic",
+            Some(pecofence_core::FenceMaterial::Fluent) => "fluent",
+        };
+        let glass_tone = match h
+            .appearance
+            .as_ref()
+            .and_then(|a| a.glass_tone)
+            .unwrap_or_default()
+        {
+            pecofence_core::GlassTone::Auto => "auto",
+            pecofence_core::GlassTone::Clear => "clear",
+            pecofence_core::GlassTone::Dark => "dark",
+            pecofence_core::GlassTone::Light => "light",
+        };
+        let glass_blur = h
+            .appearance
+            .as_ref()
+            .and_then(|a| a.glass_blur)
+            .unwrap_or_else(|| match h.appearance.as_ref().and_then(|a| a.material) {
+                Some(pecofence_core::FenceMaterial::Frosted) => 18.0,
+                Some(pecofence_core::FenceMaterial::Acrylic) => 16.0,
+                _ => 10.0,
+            })
+            .round() as i32;
+        let glass_refraction = (h
+            .appearance
+            .as_ref()
+            .and_then(|a| a.glass_refraction)
+            .unwrap_or_else(|| match h.appearance.as_ref().and_then(|a| a.material) {
+                Some(pecofence_core::FenceMaterial::Frosted) => 0.35,
+                Some(pecofence_core::FenceMaterial::Acrylic) => 0.0,
+                _ => 1.0,
+            })
+            * 100.0)
+            .round() as i32;
+        let glass_rim = (h
+            .appearance
+            .as_ref()
+            .and_then(|a| a.glass_rim)
+            .unwrap_or_else(|| match h.appearance.as_ref().and_then(|a| a.material) {
+                Some(pecofence_core::FenceMaterial::Frosted) => 0.6,
+                Some(pecofence_core::FenceMaterial::Acrylic) => 0.45,
+                _ => 1.0,
+            })
+            * 100.0)
+            .round() as i32;
+        let corner_radius = h
+            .appearance
+            .as_ref()
+            .and_then(|a| a.corner_radius)
+            .map_or(-2, i32::from);
+        let mut out = serde_json::json!({
             "id": f.id,
             "title": f.title,
             "kind": match f.kind {
@@ -1181,41 +1236,6 @@ impl App {
             "dock": h.dock.map_or(serde_json::json!("none"), |d| serde_json::json!(d)),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
-            "material": match h.appearance.as_ref().and_then(|a| a.material) {
-                None => "follow",
-                Some(pecofence_core::FenceMaterial::LiquidGlass) => "liquidGlass",
-                Some(pecofence_core::FenceMaterial::Frosted) => "frosted",
-                Some(pecofence_core::FenceMaterial::Acrylic) => "acrylic",
-                Some(pecofence_core::FenceMaterial::Fluent) => "fluent",
-            },
-            "glassTone": match h.appearance.as_ref().and_then(|a| a.glass_tone).unwrap_or_default() {
-                pecofence_core::GlassTone::Auto => "auto",
-                pecofence_core::GlassTone::Clear => "clear",
-                pecofence_core::GlassTone::Dark => "dark",
-                pecofence_core::GlassTone::Light => "light",
-            },
-            "glassBlur": h.appearance.as_ref().and_then(|a| a.glass_blur).unwrap_or_else(|| {
-                match h.appearance.as_ref().and_then(|a| a.material) {
-                    Some(pecofence_core::FenceMaterial::Frosted) => 18.0,
-                    Some(pecofence_core::FenceMaterial::Acrylic) => 16.0,
-                    _ => 10.0,
-                }
-            }).round() as i32,
-            "glassRefraction": (h.appearance.as_ref().and_then(|a| a.glass_refraction).unwrap_or_else(|| {
-                match h.appearance.as_ref().and_then(|a| a.material) {
-                    Some(pecofence_core::FenceMaterial::Frosted) => 0.35,
-                    Some(pecofence_core::FenceMaterial::Acrylic) => 0.0,
-                    _ => 1.0,
-                }
-            }) * 100.0).round() as i32,
-            "glassRim": (h.appearance.as_ref().and_then(|a| a.glass_rim).unwrap_or_else(|| {
-                match h.appearance.as_ref().and_then(|a| a.material) {
-                    Some(pecofence_core::FenceMaterial::Frosted) => 0.6,
-                    Some(pecofence_core::FenceMaterial::Acrylic) => 0.45,
-                    _ => 1.0,
-                }
-            }) * 100.0).round() as i32,
-            "cornerRadius": h.appearance.as_ref().and_then(|a| a.corner_radius).map_or(-2, i32::from),
             "tint": tint.map(hex),
             "tintTitleOnly": h.appearance.as_ref().is_some_and(|a| a.tint_title_only),
             "tabColor": f.appearance.as_ref().and_then(|a| a.tab_rgb).map(hex),
@@ -1240,7 +1260,16 @@ impl App {
                 s["titleIcon"] = serde_json::Value::Bool(!f.hide_title_icon);
                 s
             }),
-        })
+        });
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("material".into(), serde_json::json!(glass_material));
+            obj.insert("glassTone".into(), serde_json::json!(glass_tone));
+            obj.insert("glassBlur".into(), serde_json::json!(glass_blur));
+            obj.insert("glassRefraction".into(), serde_json::json!(glass_refraction));
+            obj.insert("glassRim".into(), serde_json::json!(glass_rim));
+            obj.insert("cornerRadius".into(), serde_json::json!(corner_radius));
+        }
+        out
     }
 
     /// `{"type":"setFence","id":…,"prop":…,"value":…}` from the page.

@@ -5238,6 +5238,7 @@ impl App {
             }
             Command::DockSetEdge(edge) => {
                 self.state.config.settings.tools.dock_edge = edge;
+                self.state.config.settings.tools.dock_pos = None;
                 self.state.mark_dirty();
                 self.sync_dock_bar();
                 self.push_settings_state();
@@ -5261,6 +5262,26 @@ impl App {
             }
             Command::DockDisable => {
                 self.state.config.settings.tools.dock_enabled = false;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::DockMoved { x, y } => {
+                self.state.config.settings.tools.dock_pos = Some([x, y]);
+                self.state.mark_dirty();
+                self.schedule_save();
+            }
+            Command::DockResetPos => {
+                self.state.config.settings.tools.dock_pos = None;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::DockToggleLocked => {
+                let on = !self.state.config.settings.tools.dock_locked;
+                self.state.config.settings.tools.dock_locked = on;
                 self.state.mark_dirty();
                 self.sync_dock_bar();
                 self.push_settings_state();
@@ -5915,6 +5936,8 @@ impl App {
             icon_size: tools.dock_icon_size.clamp(40, 64),
             magnify: tools.dock_magnify,
             topmost: tools.dock_topmost,
+            locked: tools.dock_locked,
+            custom_pos: tools.dock_pos,
         };
         if want {
             let need_recreate = self

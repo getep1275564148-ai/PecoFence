@@ -513,6 +513,12 @@ pub struct ToolSettings {
     /// it stays anchored cleanly on the desktop alongside fences with full `Win+D` protection.
     #[serde(default)]
     pub dock_topmost: bool,
+    /// When true, locks the Dock bar's own screen position against accidental dragging.
+    #[serde(default)]
+    pub dock_locked: bool,
+    /// Optional custom screen position `[x, y]` of the Dock window after dragging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_pos: Option<[i32; 2]>,
 }
 
 impl Default for ToolSettings {
@@ -532,6 +538,8 @@ impl Default for ToolSettings {
             dock_icon_size: default_dock_icon_size(),
             dock_magnify: true,
             dock_topmost: false,
+            dock_locked: false,
+            dock_pos: None,
         }
     }
 }

@@ -811,6 +811,15 @@ pub enum Command {
     DockToggleTopmost,
     /// Disable the built-in Liquid Glass Dock bar plugin from its context menu.
     DockDisable,
+    /// Persist custom screen position of the Liquid Glass Dock bar after dragging.
+    DockMoved {
+        x: i32,
+        y: i32,
+    },
+    /// Reset the Liquid Glass Dock bar back to the centered default position on its edge.
+    DockResetPos,
+    /// Toggle locking the Liquid Glass Dock bar's position against accidental dragging.
+    DockToggleLocked,
     /// Open native Windows image picker to upload a custom icon for a fence/folder.
     PickFenceIcon {
         fence: FenceId,

@@ -5,12 +5,13 @@
 //!
 //! Capabilities:
 //! - Real GPU Liquid Glass capsule pill synced with PecoFence's backdrop & live Wallpaper Engine
-//! - Four monitor edges (`Bottom` / `Top` / `Left` / `Right`) with automatic work-area centering
-//! - Smooth macOS parabolic hover magnification (0% idle CPU — timer stops as soon as scales settle)
+//! - Critically damped spring physics driving pointer-invariant Hann-window magnification
+//!   (0% idle CPU — timer stops cleanly as soon as springs and bounces settle)
+//! - True macOS-style icon drag: lift & reorder freely inside Dock, or drag >44 DIP outside to unpin
+//! - Free Dock bar repositioning via end grab handles / blank capsule / Alt+drag with magnetic
+//!   centerline snap guide ("已居中") + lock toggle (`dock_locked`) to prevent accidental moves
 //! - Transparent headroom click-through via `WM_NCHITTEST` (`HTTRANSPARENT` outside pill & icons)
 //! - Full OLE `IDropTarget`: drag apps/shortcuts/folders from desktop, fences, or Explorer to pin
-//!   (copy semantics only — never moves or deletes original desktop files)
-//! - Left-click to launch with gentle bounce, drag inside Dock to reorder, right-click Win11 menu
 
 use crate::anchor::AnchorCell;
 use crate::commands::{Command, CommandQueue};
@@ -27,7 +28,9 @@ use pecofence_platform::window::{
 };
 use pecofence_platform::{HWND, POINT, RECT, monitors, msg};
 use pecofence_render::backdrop::Image;
-use pecofence_render::dock_ui::{DOCK_MAG_PEAK, DockItemDraw, DockLayout, DockRenderer};
+use pecofence_render::dock_ui::{
+    DockDragVisual, DockItemDraw, DockLayout, DockOverlayState, DockRenderer,
+};
 use pecofence_render::gpu_glass::GpuGlass;
 use pecofence_render::soft_bin_ui::{SoftBinLook, TileGlassBackdrop};
 use pecofence_render::{BitmapCache, DesktopWindowTarget, Panel, RenderStack};
@@ -41,9 +44,12 @@ use windows_core::Result;
 
 pub const DOCK_BAR_CLASS: &str = "PecoFence.DockBar";
 const TIMER_DOCK_ANIM: usize = 81;
-const ANIM_INTERVAL_MS: u32 = 16;
+const ANIM_INTERVAL_MS: u32 = 12;
 const BOUNCE_DURATION: Duration = Duration::from_millis(280);
 const EDGE_MARGIN_DIP: f32 = 8.0;
+const REMOVE_THRESHOLD_DIP: f32 = 44.0;
+const CENTER_SNAP_DIP: f32 = 18.0;
+const EDGE_SNAP_DIP: f32 = 16.0;
 const WM_NCHITTEST: u32 = 0x0084;
 const HTCLIENT: isize = 1;
 const HTTRANSPARENT: isize = -1;
@@ -70,13 +76,56 @@ pub struct DockConfig {
     pub icon_size: u16,
     pub magnify: bool,
     pub topmost: bool,
+    pub locked: bool,
+    pub custom_pos: Option<[i32; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spring1D {
+    value: f32,
+    velocity: f32,
+}
+
+impl Spring1D {
+    fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.velocity = 0.0;
+    }
+
+    /// Advances the damped harmonic oscillator by `dt` seconds. Returns `true` if still moving.
+    fn step(&mut self, target: f32, dt: f32, omega: f32, zeta: f32) -> bool {
+        let dt = dt.clamp(0.001, 0.05);
+        let h = dt * 0.5;
+        for _ in 0..2 {
+            let accel =
+                -omega * omega * (self.value - target) - 2.0 * zeta * omega * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+        }
+        if (self.value - target).abs() < 0.0015 && self.velocity.abs() < 0.02 {
+            self.value = target;
+            self.velocity = 0.0;
+            false
+        } else {
+            true
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-struct PressState {
-    index: usize,
-    start_screen: POINT,
-    dragging: bool,
+enum DragAction {
+    Item {
+        index: usize,
+        start_screen: POINT,
+        active: bool,
+        removing: bool,
+    },
+    Bar {
+        start_screen: POINT,
+        win_origin: (i32, i32),
+        moved: bool,
+        snapped_center: bool,
+    },
 }
 
 struct DockView {
@@ -93,9 +142,11 @@ struct DockView {
     store_path: PathBuf,
     entries: Vec<DockEntry>,
     icons: HashMap<String, Image>,
-    scales: Vec<f32>,
-    target_scales: Vec<f32>,
     bounces: Vec<Option<Instant>>,
+    hover_spring: Spring1D,
+    cursor_spring: Spring1D,
+    cursor_target_main: Option<f32>,
+    last_tick: Instant,
     layout: DockLayout,
     dpi: u32,
     win_w_px: i32,
@@ -103,7 +154,8 @@ struct DockView {
     pointer_in: bool,
     cursor_dip: Option<(f32, f32)>,
     hovered_idx: Option<usize>,
-    press: Option<PressState>,
+    grip_hover: bool,
+    drag: Option<DragAction>,
     hot_drop: bool,
     drop_slot: Option<usize>,
     anim_running: bool,
@@ -157,10 +209,7 @@ impl DockView {
     }
 
     fn sync_vectors(&mut self) {
-        let n = self.entries.len();
-        self.scales.resize(n, 1.0);
-        self.target_scales.resize(n, 1.0);
-        self.bounces.resize(n, None);
+        self.bounces.resize(self.entries.len(), None);
     }
 
     fn bounce_values(&mut self) -> (Vec<f32>, bool) {
@@ -175,7 +224,6 @@ impl DockView {
                     out.push(0.0);
                 } else {
                     any = true;
-                    // Smooth sine arch bounce.
                     out.push((t * std::f32::consts::PI).sin());
                 }
             } else {
@@ -185,31 +233,63 @@ impl DockView {
         (out, any)
     }
 
+    fn effective_hover_alpha(&self) -> f32 {
+        if self.cfg.magnify {
+            self.hover_spring.value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn active_cursor_main(&self) -> Option<f32> {
+        if self.effective_hover_alpha() > 0.001 && self.cursor_target_main.is_some() {
+            Some(self.cursor_spring.value)
+        } else {
+            None
+        }
+    }
+
     fn recompute_layout_and_resize(&mut self) {
         self.sync_vectors();
         let (bounces, _) = self.bounce_values();
+        let alpha = self.effective_hover_alpha();
+        let cur_m = self.active_cursor_main();
         let layout = DockLayout::compute(
             self.cfg.edge,
             f32::from(self.cfg.icon_size),
-            &self.scales,
+            self.entries.len(),
+            alpha,
+            cur_m,
             &bounces,
+            self.cfg.locked,
         );
-        let mon = primary_monitor();
+        let probe = self.cfg.custom_pos.unwrap_or([0, 0]);
+        let mon = monitor_at(probe[0], probe[1]);
         let dpi = mon.as_ref().map(|m| m.dpi.max(96)).unwrap_or(96);
         let scale = dpi as f32 / 96.0;
         let new_w = (layout.win_w * scale).ceil().max(1.0) as i32;
         let new_h = (layout.win_h * scale).ceil().max(1.0) as i32;
-        let work = mon
-            .as_ref()
-            .map(|m| m.work_area)
-            .unwrap_or(RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            });
+        let work = mon.as_ref().map(|m| m.work_area).unwrap_or(RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        });
         let margin = (EDGE_MARGIN_DIP * scale).round() as i32;
-        let (x, y) = calc_dock_origin(self.cfg.edge, work, new_w, new_h, margin);
+
+        // When resizing due to adding/removing items while at a custom position, keep the capsule
+        // centered around its previous midpoint so items expand symmetrically in place!
+        let (x, y) = if let Some([cx, cy]) = self.cfg.custom_pos {
+            let old_w = self.win_w_px.max(1);
+            let old_h = self.win_h_px.max(1);
+            let adj_x = cx - (new_w - old_w) / 2;
+            let adj_y = cy - (new_h - old_h) / 2;
+            let (fx, fy) = clamp_to_work(adj_x, adj_y, new_w, new_h, work);
+            self.cfg.custom_pos = Some([fx, fy]);
+            (fx, fy)
+        } else {
+            calc_dock_origin(self.cfg.edge, work, new_w, new_h, margin)
+        };
 
         let size_changed = new_w != self.win_w_px || new_h != self.win_h_px || dpi != self.dpi;
         self.dpi = dpi;
@@ -222,71 +302,91 @@ impl DockView {
         move_dock_window(self.hwnd, x, y, new_w, new_h, self.cfg.topmost);
     }
 
-    fn update_hover_targets(&mut self) {
-        let base = f32::from(self.cfg.icon_size);
-        let horizontal = matches!(self.cfg.edge, DockEdge::Bottom | DockEdge::Top);
-        let cursor_main = self.cursor_dip.and_then(|(x, y)| {
-            if self.layout.hit_dock(x, y) {
-                Some(if horizontal { x } else { y })
-            } else {
-                None
-            }
-        });
-        // Use unmagnified base pill start so target scales stay completely stable without feedback oscillation.
-        let rest_scales = vec![1.0; self.entries.len()];
-        let rest_layout = DockLayout::compute(self.cfg.edge, base, &rest_scales, &[]);
-        let pill_start = if horizontal {
-            rest_layout.pill.left
-        } else {
-            rest_layout.pill.top
-        };
-        self.target_scales = DockLayout::target_scales(
-            self.entries.len(),
-            base,
-            pill_start,
-            cursor_main,
-            self.cfg.magnify && self.pointer_in && !self.hot_drop,
-        );
-        self.hovered_idx = self
-            .cursor_dip
-            .and_then(|(x, y)| self.layout.hit_item(x, y));
-        self.ensure_anim_timer();
+    fn want_magnify(&self) -> bool {
+        self.cfg.magnify
+            && self.pointer_in
+            && !self.hot_drop
+            && !self.grip_hover
+            && !matches!(
+                self.drag,
+                Some(DragAction::Item { active: true, .. } | DragAction::Bar { .. })
+            )
+            && !self.entries.is_empty()
     }
 
     fn ensure_anim_timer(&mut self) {
         if !self.anim_running {
             self.anim_running = true;
+            self.last_tick = Instant::now();
             window::set_timer(self.hwnd, TIMER_DOCK_ANIM, ANIM_INTERVAL_MS);
+        }
+    }
+
+    fn update_pointer_state(&mut self, x: f32, y: f32) {
+        self.cursor_dip = Some((x, y));
+        let horizontal = matches!(self.cfg.edge, DockEdge::Bottom | DockEdge::Top);
+        let main_coord = if horizontal { x } else { y };
+        self.grip_hover = !self.cfg.locked && self.layout.hit_grip(x, y);
+        let over_items = self.layout.hit_dock(x, y) && !self.grip_hover;
+
+        if over_items {
+            if self.hover_spring.value < 0.02 || self.cursor_target_main.is_none() {
+                // First entry from rest: snap cursor spring directly to pointer so the wave rises
+                // straight beneath the cursor without sliding sideways from an old position.
+                self.cursor_spring.snap(main_coord);
+            }
+            self.cursor_target_main = Some(main_coord);
+        }
+
+        self.hovered_idx = if self.grip_hover {
+            None
+        } else {
+            self.layout.hit_item(x, y)
+        };
+        if self.cfg.magnify {
+            self.ensure_anim_timer();
         }
     }
 
     fn tick_anim(&mut self) {
         self.sync_vectors();
-        let mut changed = false;
-        let lerp = 0.28_f32;
-        for (cur, &tgt) in self.scales.iter_mut().zip(self.target_scales.iter()) {
-            let diff = tgt - *cur;
-            if diff.abs() > 0.0025 {
-                *cur = (*cur + diff * lerp).clamp(1.0, DOCK_MAG_PEAK);
-                changed = true;
-            } else if (*cur - tgt).abs() > f32::EPSILON {
-                *cur = tgt;
-                changed = true;
-            }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = now;
+
+        let target_alpha = if self.want_magnify() { 1.0 } else { 0.0 };
+        let alpha_moving = self.hover_spring.step(target_alpha, dt, 20.0, 0.94);
+
+        let mut cursor_moving = false;
+        if let Some(target_c) = self.cursor_target_main {
+            cursor_moving = self.cursor_spring.step(target_c, dt, 36.0, 1.0);
         }
+        if !alpha_moving && self.hover_spring.value <= 0.001 {
+            self.cursor_target_main = None;
+        }
+
         let (bounces, bouncing) = self.bounce_values();
-        if changed || bouncing {
-            self.layout = DockLayout::compute(
-                self.cfg.edge,
-                f32::from(self.cfg.icon_size),
-                &self.scales,
-                &bounces,
-            );
-            if let Some((x, y)) = self.cursor_dip {
-                self.hovered_idx = self.layout.hit_item(x, y);
-            }
-            self.draw();
-        } else if self.anim_running {
+        let alpha = self.effective_hover_alpha();
+        let cur_m = self.active_cursor_main();
+        self.layout = DockLayout::compute(
+            self.cfg.edge,
+            f32::from(self.cfg.icon_size),
+            self.entries.len(),
+            alpha,
+            cur_m,
+            &bounces,
+            self.cfg.locked,
+        );
+        if let Some((x, y)) = self.cursor_dip {
+            self.hovered_idx = if self.grip_hover {
+                None
+            } else {
+                self.layout.hit_item(x, y)
+            };
+        }
+        self.draw();
+
+        if !alpha_moving && !cursor_moving && !bouncing && self.anim_running {
             self.anim_running = false;
             window::kill_timer(self.hwnd, TIMER_DOCK_ANIM);
         }
@@ -304,8 +404,27 @@ impl DockView {
             .map(|f| f.glass(scale));
         let bitmaps_rc = self.bitmaps.clone();
 
-        let (bounces, _) = self.bounce_values();
-        let pressed_idx = self.press.filter(|p| !p.dragging).map(|p| p.index);
+        let (pressed_idx, hidden_idx, drag_visual_info, dragging_bar, snapped_center) =
+            match self.drag {
+                Some(DragAction::Item {
+                    index,
+                    active: false,
+                    ..
+                }) => (Some(index), None, None, false, false),
+                Some(DragAction::Item {
+                    index,
+                    active: true,
+                    removing,
+                    ..
+                }) => (None, Some(index), Some((index, removing)), false, false),
+                Some(DragAction::Bar {
+                    moved,
+                    snapped_center,
+                    ..
+                }) => (None, None, None, moved, snapped_center),
+                None => (None, None, None, false, false),
+            };
+
         let keys: Vec<String> = self.entries.iter().map(|e| Self::key_for(&e.path)).collect();
         let items: Vec<DockItemDraw<'_>> = self
             .entries
@@ -315,17 +434,40 @@ impl DockView {
                 key: &keys[i],
                 label: &e.name,
                 icon: self.icons.get(&keys[i]),
-                scale: self.scales.get(i).copied().unwrap_or(1.0),
-                bounce: bounces.get(i).copied().unwrap_or(0.0),
                 hovered: self.hovered_idx == Some(i),
                 pressed: pressed_idx == Some(i),
+                hidden_for_drag: hidden_idx == Some(i),
             })
             .collect();
 
+        let drag_visual = drag_visual_info.and_then(|(idx, removing)| {
+            let e = self.entries.get(idx)?;
+            let k = keys.get(idx)?;
+            let pos = self
+                .cursor_dip
+                .unwrap_or((self.layout.win_w * 0.5, self.layout.win_h * 0.5));
+            Some(DockDragVisual {
+                key: k,
+                label: &e.name,
+                icon: self.icons.get(k),
+                pos_dip: pos,
+                removing,
+            })
+        });
+
+        let overlay = DockOverlayState {
+            hot_drop: self.hot_drop,
+            drop_slot: self.drop_slot,
+            pointer_in: self.pointer_in,
+            hover_alpha: self.effective_hover_alpha(),
+            grip_hover: self.grip_hover,
+            locked: self.cfg.locked,
+            dragging_bar,
+            snapped_center,
+            drag_visual,
+        };
+
         let look = self.look;
-        let hot = self.hot_drop;
-        let slot = self.drop_slot;
-        let ptr_in = self.pointer_in;
         let layout = &self.layout;
         let renderer = &self.renderer;
 
@@ -341,7 +483,7 @@ impl DockView {
             };
             !matches!(
                 self.panel.draw(dpi, |s, _, _| {
-                    renderer.draw(s, layout, &items, &look, hot, slot, ptr_in, Some(glass_bg))
+                    renderer.draw(s, layout, &items, &look, &overlay, Some(glass_bg))
                 }),
                 Ok(false)
             )
@@ -364,7 +506,7 @@ impl DockView {
             };
             return !matches!(
                 self.panel.draw(dpi, |s, _, _| {
-                    renderer.draw(s, layout, &items, &look, hot, slot, ptr_in, Some(glass_bg))
+                    renderer.draw(s, layout, &items, &look, &overlay, Some(glass_bg))
                 }),
                 Ok(false)
             );
@@ -397,8 +539,6 @@ impl DockView {
                     path: path_str.clone(),
                 },
             );
-            self.scales.insert(insert_idx, 1.0);
-            self.target_scales.insert(insert_idx, 1.0);
             self.bounces.insert(insert_idx, Some(Instant::now()));
             self.load_icon_if_needed(&path_str);
             insert_idx += 1;
@@ -417,16 +557,12 @@ impl DockView {
             return;
         }
         self.entries.remove(idx);
-        if idx < self.scales.len() {
-            self.scales.remove(idx);
-        }
-        if idx < self.target_scales.len() {
-            self.target_scales.remove(idx);
-        }
         if idx < self.bounces.len() {
             self.bounces.remove(idx);
         }
         self.hovered_idx = None;
+        self.hover_spring.snap(0.0);
+        self.cursor_target_main = None;
         self.save_entries();
         self.recompute_layout_and_resize();
         self.draw();
@@ -504,6 +640,7 @@ impl DropHandler for DockDropHandler {
             if self.accepts {
                 let (x, y) = v.screen_to_dip(POINT { x: pt.x, y: pt.y });
                 v.drop_slot = Some(v.layout.drop_slot(x, y));
+                v.ensure_anim_timer();
             } else {
                 v.drop_slot = None;
             }
@@ -593,25 +730,33 @@ impl DockBar {
     ) -> Result<Self> {
         let entries = load_or_seed_entries(&store_path);
         let n = entries.len();
-        let scales = vec![1.0; n];
-        let layout = DockLayout::compute(cfg.edge, f32::from(cfg.icon_size), &scales, &[]);
+        let layout = DockLayout::compute(
+            cfg.edge,
+            f32::from(cfg.icon_size),
+            n,
+            0.0,
+            None,
+            &[],
+            cfg.locked,
+        );
 
-        let mon = primary_monitor();
+        let probe = cfg.custom_pos.unwrap_or([0, 0]);
+        let mon = monitor_at(probe[0], probe[1]);
         let dpi = mon.as_ref().map(|m| m.dpi.max(96)).unwrap_or(96);
         let scale = dpi as f32 / 96.0;
         let w_px = (layout.win_w * scale).ceil().max(1.0) as i32;
         let h_px = (layout.win_h * scale).ceil().max(1.0) as i32;
-        let work = mon
-            .as_ref()
-            .map(|m| m.work_area)
-            .unwrap_or(RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            });
+        let work = mon.as_ref().map(|m| m.work_area).unwrap_or(RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        });
         let margin = (EDGE_MARGIN_DIP * scale).round() as i32;
-        let (x, y) = calc_dock_origin(cfg.edge, work, w_px, h_px, margin);
+        let (x, y) = match cfg.custom_pos {
+            Some([sx, sy]) => clamp_to_work(sx, sy, w_px, h_px, work),
+            None => calc_dock_origin(cfg.edge, work, w_px, h_px, margin),
+        };
 
         let renderer = DockRenderer::new(crate::notice::locale())?;
         let class = WindowClass::register(DOCK_BAR_CLASS, ClassOptions::default())?;
@@ -656,9 +801,11 @@ impl DockBar {
             store_path,
             entries,
             icons: HashMap::new(),
-            scales: scales.clone(),
-            target_scales: scales,
             bounces: vec![None; n],
+            hover_spring: Spring1D::default(),
+            cursor_spring: Spring1D::default(),
+            cursor_target_main: None,
+            last_tick: Instant::now(),
             layout,
             dpi,
             win_w_px: w_px,
@@ -666,7 +813,8 @@ impl DockBar {
             pointer_in: false,
             cursor_dip: None,
             hovered_idx: None,
-            press: None,
+            grip_hover: false,
+            drag: None,
             hot_drop: false,
             drop_slot: None,
             anim_running: false,
@@ -706,6 +854,7 @@ impl DockBar {
             edge = ?cfg.edge,
             icon_size = cfg.icon_size,
             topmost = cfg.topmost,
+            locked = cfg.locked,
             items = n,
             "liquid glass dock plugin ready"
         );
@@ -729,8 +878,8 @@ impl DockBar {
             let mut v = shared.borrow_mut();
             if v.cfg != cfg {
                 v.cfg = cfg;
-                v.scales.fill(1.0);
-                v.target_scales.fill(1.0);
+                v.hover_spring.snap(0.0);
+                v.cursor_target_main = None;
                 v.recompute_layout_and_resize();
                 v.draw();
             }
@@ -803,11 +952,15 @@ fn handle_msg(
             Some(0)
         }
         msg::WM_SETCURSOR => {
-            let cursor = if shared.borrow().hovered_idx.is_some() {
-                StandardCursor::Hand
-            } else {
-                StandardCursor::Arrow
+            let v = shared.borrow();
+            let cursor = match v.drag {
+                Some(DragAction::Bar { .. }) => StandardCursor::SizeAll,
+                Some(DragAction::Item { .. }) => StandardCursor::Hand,
+                None if v.grip_hover => StandardCursor::SizeAll,
+                None if v.hovered_idx.is_some() => StandardCursor::Hand,
+                _ => StandardCursor::Arrow,
             };
+            drop(v);
             window::set_standard_cursor(cursor);
             Some(1)
         }
@@ -819,29 +972,126 @@ fn handle_msg(
                 v.pointer_in = true;
                 track_mouse_leave(hwnd);
             }
-            v.cursor_dip = Some((x, y));
 
-            if let Some(mut press) = v.press {
-                let dx = pt.x - press.start_screen.x;
-                let dy = pt.y - press.start_screen.y;
-                let (tx, ty) = window::drag_threshold();
-                if !press.dragging && (dx.abs() >= tx || dy.abs() >= ty) {
-                    press.dragging = true;
-                }
-                v.press = Some(press);
-                if press.dragging {
-                    let slot = v.layout.drop_slot(x, y);
-                    if v.drop_slot != Some(slot) {
-                        v.drop_slot = Some(slot);
-                        v.draw();
+            if let Some(drag) = v.drag {
+                match drag {
+                    DragAction::Item {
+                        index,
+                        start_screen,
+                        mut active,
+                        ..
+                    } => {
+                        v.cursor_dip = Some((x, y));
+                        let dx = pt.x - start_screen.x;
+                        let dy = pt.y - start_screen.y;
+                        if !active && (dx.abs() >= 6 || dy.abs() >= 6) {
+                            active = true;
+                            v.ensure_anim_timer();
+                        }
+                        let removing =
+                            active && v.layout.distance_outside_pill(x, y) > REMOVE_THRESHOLD_DIP;
+                        v.drag = Some(DragAction::Item {
+                            index,
+                            start_screen,
+                            active,
+                            removing,
+                        });
+                        if active {
+                            v.drop_slot = if removing {
+                                None
+                            } else {
+                                Some(v.layout.drop_slot(x, y))
+                            };
+                            v.draw();
+                        }
+                        return Some(0);
                     }
-                    return Some(0);
+                    DragAction::Bar {
+                        start_screen,
+                        win_origin,
+                        mut moved,
+                        ..
+                    } => {
+                        let dx = pt.x - start_screen.x;
+                        let dy = pt.y - start_screen.y;
+                        let (tx, ty) = window::drag_threshold();
+                        if !moved && (dx.abs() >= tx.min(5) || dy.abs() >= ty.min(5)) {
+                            moved = true;
+                        }
+                        let mut nx = win_origin.0 + dx;
+                        let mut ny = win_origin.1 + dy;
+                        let mut snapped_center = false;
+                        if moved {
+                            let scale = v.dpi.max(96) as f32 / 96.0;
+                            let mon = monitor_at(pt.x, pt.y);
+                            let work = mon.as_ref().map(|m| m.work_area).unwrap_or(RECT {
+                                left: 0,
+                                top: 0,
+                                right: 1920,
+                                bottom: 1040,
+                            });
+                            let (w, h) = (v.win_w_px, v.win_h_px);
+                            let snap_c = (CENTER_SNAP_DIP * scale).round() as i32;
+                            let snap_e = (EDGE_SNAP_DIP * scale).round() as i32;
+                            let margin = (EDGE_MARGIN_DIP * scale).round() as i32;
+                            let work_w = (work.right - work.left).max(1);
+                            let work_h = (work.bottom - work.top).max(1);
+                            match v.cfg.edge {
+                                DockEdge::Bottom | DockEdge::Top => {
+                                    let cx = work.left + (work_w - w) / 2;
+                                    if (nx - cx).abs() <= snap_c {
+                                        nx = cx;
+                                        snapped_center = true;
+                                    }
+                                    let bot_y = (work.bottom - h - margin).max(work.top);
+                                    let top_y = (work.top + margin).min((work.bottom - h).max(work.top));
+                                    if (ny - bot_y).abs() <= snap_e {
+                                        ny = bot_y;
+                                    } else if (ny - top_y).abs() <= snap_e {
+                                        ny = top_y;
+                                    }
+                                }
+                                DockEdge::Left | DockEdge::Right => {
+                                    let cy = work.top + (work_h - h) / 2;
+                                    if (ny - cy).abs() <= snap_c {
+                                        ny = cy;
+                                        snapped_center = true;
+                                    }
+                                    let left_x = (work.left + margin).min((work.right - w).max(work.left));
+                                    let right_x = (work.right - w - margin).max(work.left);
+                                    if (nx - left_x).abs() <= snap_e {
+                                        nx = left_x;
+                                    } else if (nx - right_x).abs() <= snap_e {
+                                        nx = right_x;
+                                    }
+                                }
+                            }
+                            let (cx, cy) = clamp_to_work(nx, ny, w, h, work);
+                            nx = cx;
+                            ny = cy;
+                        }
+                        v.drag = Some(DragAction::Bar {
+                            start_screen,
+                            win_origin,
+                            moved,
+                            snapped_center,
+                        });
+                        if moved {
+                            let (w, h, topmost) = (v.win_w_px, v.win_h_px, v.cfg.topmost);
+                            v.cfg.custom_pos = Some([nx, ny]);
+                            drop(v);
+                            move_dock_window(hwnd, nx, ny, w, h, topmost);
+                            shared.borrow_mut().draw();
+                        }
+                        return Some(0);
+                    }
                 }
             }
 
             let prev_hover = v.hovered_idx;
-            v.update_hover_targets();
-            if prev_hover != v.hovered_idx || !v.cfg.magnify {
+            let prev_grip = v.grip_hover;
+            v.update_pointer_state(x, y);
+            if prev_hover != v.hovered_idx || prev_grip != v.grip_hover || !v.cfg.magnify {
                 v.draw();
             }
             Some(0)
@@ -849,12 +1099,15 @@ fn handle_msg(
         msg::WM_MOUSELEAVE => {
             let mut v = shared.borrow_mut();
             v.pointer_in = false;
-            v.cursor_dip = None;
+            v.grip_hover = false;
             v.hovered_idx = None;
-            if v.press.is_none() {
+            if v.drag.is_none() {
+                v.cursor_dip = None;
                 v.drop_slot = None;
             }
-            v.update_hover_targets();
+            if v.cfg.magnify {
+                v.ensure_anim_timer();
+            }
             v.draw();
             Some(0)
         }
@@ -862,11 +1115,30 @@ fn handle_msg(
             let pt = window::cursor_pos();
             let mut v = shared.borrow_mut();
             let (x, y) = v.screen_to_dip(pt);
-            if let Some(idx) = v.layout.hit_item(x, y) {
-                v.press = Some(PressState {
+            let alt_down = is_alt_down();
+            let on_grip = !v.cfg.locked && v.layout.hit_grip(x, y);
+            let hit_item = v.layout.hit_item(x, y);
+
+            if !v.cfg.locked
+                && (on_grip || alt_down || (hit_item.is_none() && v.layout.hit_dock(x, y)))
+            {
+                let r = window::window_rect(hwnd);
+                v.drag = Some(DragAction::Bar {
+                    start_screen: pt,
+                    win_origin: (r.left, r.top),
+                    moved: false,
+                    snapped_center: false,
+                });
+                v.ensure_anim_timer();
+                v.draw();
+                drop(v);
+                window::set_capture(hwnd);
+            } else if let Some(idx) = hit_item {
+                v.drag = Some(DragAction::Item {
                     index: idx,
                     start_screen: pt,
-                    dragging: false,
+                    active: false,
+                    removing: false,
                 });
                 v.draw();
                 drop(v);
@@ -880,21 +1152,46 @@ fn handle_msg(
             }
             let pt = window::cursor_pos();
             let mut v = shared.borrow_mut();
-            let press = v.press.take();
+            let drag = v.drag.take();
             let drop_slot = v.drop_slot.take();
-            if let Some(p) = press {
-                if p.dragging {
-                    let (x, y) = v.screen_to_dip(pt);
-                    let raw_slot = drop_slot.unwrap_or_else(|| v.layout.drop_slot(x, y));
-                    let target = if raw_slot > p.index {
-                        raw_slot.saturating_sub(1)
-                    } else {
-                        raw_slot
-                    };
-                    v.move_entry(p.index, target);
-                } else {
-                    v.launch_index(p.index);
-                    v.draw();
+            if let Some(action) = drag {
+                match action {
+                    DragAction::Item {
+                        index,
+                        active,
+                        removing,
+                        ..
+                    } => {
+                        if active {
+                            if removing {
+                                v.unpin_index(index);
+                            } else {
+                                let (x, y) = v.screen_to_dip(pt);
+                                let raw_slot = drop_slot.unwrap_or_else(|| v.layout.drop_slot(x, y));
+                                let target = if raw_slot > index {
+                                    raw_slot.saturating_sub(1)
+                                } else {
+                                    raw_slot
+                                };
+                                if target != index {
+                                    v.move_entry(index, target);
+                                } else {
+                                    v.draw();
+                                }
+                            }
+                        } else {
+                            v.launch_index(index);
+                            v.draw();
+                        }
+                    }
+                    DragAction::Bar { moved, .. } => {
+                        v.draw();
+                        if moved {
+                            let r = window::window_rect(hwnd);
+                            v.cfg.custom_pos = Some([r.left, r.top]);
+                            queue.push(Command::DockMoved { x: r.left, y: r.top });
+                        }
+                    }
                 }
             }
             Some(0)
@@ -930,9 +1227,11 @@ fn handle_msg(
             menu.item(31, "停靠在顶部", cfg.edge == DockEdge::Top, false);
             menu.item(32, "停靠在左侧", cfg.edge == DockEdge::Left, false);
             menu.item(33, "停靠在右侧", cfg.edge == DockEdge::Right, false);
+            menu.item(34, "复位到默认居中位置", false, cfg.custom_pos.is_none());
             menu.separator();
             menu.item(40, "悬停波浪放大", cfg.magnify, false);
             menu.item(41, "悬浮在所有窗口之上", cfg.topmost, false);
+            menu.item(42, "固定 Dock 位置（防误拖）", cfg.locked, false);
             menu.separator();
             menu.item(50, "关闭 Dock 栏插件", false, false);
             menu.windows_11_look();
@@ -966,9 +1265,11 @@ fn handle_msg(
                     }
                 }
                 20 => {
-                    if let Ok(Some(picked)) =
-                        filedialog::pick_file(Some(hwnd), "选择要固定到 Dock 栏的程序或快捷方式", true)
-                    {
+                    if let Ok(Some(picked)) = filedialog::pick_file(
+                        Some(hwnd),
+                        "选择要固定到 Dock 栏的程序或快捷方式",
+                        true,
+                    ) {
                         shared.borrow_mut().pin_paths(vec![picked], None);
                     }
                 }
@@ -983,8 +1284,10 @@ fn handle_msg(
                 31 => queue.push(Command::DockSetEdge(DockEdge::Top)),
                 32 => queue.push(Command::DockSetEdge(DockEdge::Left)),
                 33 => queue.push(Command::DockSetEdge(DockEdge::Right)),
+                34 => queue.push(Command::DockResetPos),
                 40 => queue.push(Command::DockToggleMagnify),
                 41 => queue.push(Command::DockToggleTopmost),
+                42 => queue.push(Command::DockToggleLocked),
                 50 => queue.push(Command::DockDisable),
                 _ => {}
             }
@@ -1000,7 +1303,6 @@ fn load_or_seed_entries(store_path: &Path) -> Vec<DockEntry> {
     {
         return store.items;
     }
-    // First-time seed with guaranteed-present Windows Explorer so the Dock looks crisp immediately.
     let mut seed = Vec::new();
     let explorer = PathBuf::from(r"C:\Windows\explorer.exe");
     if explorer.exists() {
@@ -1038,8 +1340,15 @@ fn reveal_in_explorer(path: &Path) {
     let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
 }
 
-fn primary_monitor() -> Option<monitors::MonitorInfo> {
-    monitors::query(monitors::monitor_from_point(0, 0))
+fn monitor_at(x: i32, y: i32) -> Option<monitors::MonitorInfo> {
+    monitors::query(monitors::monitor_from_point(x, y))
+}
+
+fn clamp_to_work(x: i32, y: i32, w: i32, h: i32, work: RECT) -> (i32, i32) {
+    (
+        x.clamp(work.left, (work.right - w).max(work.left)),
+        y.clamp(work.top, (work.bottom - h).max(work.top)),
+    )
 }
 
 fn calc_dock_origin(edge: DockEdge, work: RECT, w: i32, h: i32, margin: i32) -> (i32, i32) {
@@ -1063,6 +1372,13 @@ fn calc_dock_origin(edge: DockEdge, work: RECT, w: i32, h: i32, margin: i32) -> 
             work.top + (work_h - h) / 2,
         ),
     }
+}
+
+fn is_alt_down() -> bool {
+    windows_core::link!("user32.dll" "system" fn GetKeyState(vk: i32) -> i16);
+    const VK_MENU: i32 = 0x12;
+    // SAFETY: standard Win32 keyboard state query.
+    unsafe { (GetKeyState(VK_MENU) as u16 & 0x8000) != 0 }
 }
 
 fn move_dock_window(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, topmost: bool) {

@@ -908,7 +908,8 @@ impl FenceDropHandler {
         // placed 「桌面」 (no insertion mark there): it read 「移动到 桌面」 on the desktop it
         // was on already.
         let own = internal.as_ref().is_some_and(|d| d.from == v.active);
-        let own_place = v.places_freely() && spot.folder.is_none() && spot.tab.is_none();
+        let own_place =
+            (v.places_freely() || v.fence_free_active()) && spot.folder.is_none() && spot.tab.is_none();
         let reorder = own && (spot.insert.is_some() || own_place);
         // Icons held over their own sorted fence: they cannot be put elsewhere in it, and
         // the "not allowed" badge alone did not say why.
@@ -1332,9 +1333,27 @@ impl DropHandler for FenceDropHandler {
                 }
                 v.apply_drop_feedback(None);
                 let free = v.places_freely();
+                let fence_free_drop = if v.fence_free_active()
+                    && tab_fence.is_none()
+                    && folder.is_none()
+                {
+                    internal
+                        .as_ref()
+                        .map(|d| v.compute_fence_free_drop(d, pt))
+                } else {
+                    None
+                };
                 let let_go = v.drop_point_dip(pt.x, pt.y);
                 (
-                    spot, v.active, tab_fence, folder, v.hwnd, dest, free, let_go,
+                    spot,
+                    v.active,
+                    tab_fence,
+                    folder,
+                    v.hwnd,
+                    dest,
+                    free,
+                    fence_free_drop,
+                    let_go,
                 )
             })
         });
@@ -1354,7 +1373,18 @@ impl DropHandler for FenceDropHandler {
         };
         let mut moves_itself = false;
         let effect = 'resolve: {
-            let Some((spot, active, tab_fence, folder, hwnd, dest, free, let_go)) = resolved else {
+            let Some((
+                spot,
+                active,
+                tab_fence,
+                folder,
+                hwnd,
+                dest,
+                free,
+                fence_free_drop,
+                let_go,
+            )) = resolved
+            else {
                 break 'resolve DropEffect::None;
             };
             // No folder from the view: a virtual fence, whose files live on the desktop.
@@ -1527,6 +1557,22 @@ impl DropHandler for FenceDropHandler {
                         self.queue.push(Command::MoveItemsToInbox {
                             items: d.items,
                             at: Some(at),
+                        });
+                        break 'resolve DropEffect::Move;
+                    }
+                    if let Some(cells) = fence_free_drop {
+                        // Free grid-slot drop inside a normal fence with drop-slot avoidance.
+                        let centres = d
+                            .offsets
+                            .iter()
+                            .map(|(id, by)| (*id, landing((pt.x, pt.y), *by, d.rows)))
+                            .collect();
+                        self.queue.push(Command::DropInFreeFence {
+                            fence: active,
+                            from: d.from,
+                            items: d.items,
+                            cells,
+                            centres,
                         });
                         break 'resolve DropEffect::Move;
                     }
@@ -1827,6 +1873,7 @@ impl FenceViewState {
             || spot.folder.is_some()
             || spot.self_drop
             || self.places_freely()
+            || self.fence_free_active()
         {
             return None;
         }
@@ -1975,6 +2022,78 @@ impl FenceViewState {
         ))
     }
 
+    /// Computes non-overlapping `[col, row]` cells for an internal drop onto a normal fence
+    /// with free grid-slot placement enabled (with nearest-ring drop-slot avoidance).
+    pub(super) fn compute_fence_free_drop(
+        &self,
+        d: &InternalDrag,
+        pt: DragPoint,
+    ) -> Vec<(ItemId, [u16; 2])> {
+        let scale = self.scale();
+        let r = window::window_rect(self.hwnd);
+        let (cw, _) = self.content_size_px();
+        let width_dip = (cw as f32 / scale).max(64.0);
+        let m = self.grid_metrics();
+        let cols = self.fence_free_cols(width_dip);
+        let dragged: HashSet<ItemId> = d.items.iter().copied().collect();
+
+        // Preserve every stationary item's current cell first.
+        let mut occupied: HashSet<(usize, usize)> = HashSet::new();
+        let mut out: Vec<(ItemId, [u16; 2])> = Vec::new();
+        for (id, cell) in self.snapshot_current_grid_cells() {
+            if !dragged.contains(&id) {
+                let col = (cell[0] as usize).min(cols - 1);
+                let row = cell[1] as usize;
+                occupied.insert((col, row));
+                out.push((id, [col as u16, row as u16]));
+            }
+        }
+
+        let pick_free = |want_c: usize, want_r: usize, occ: &mut HashSet<(usize, usize)>| {
+            if occ.insert((want_c, want_r)) {
+                return (want_c, want_r);
+            }
+            for dist in 1..=32isize {
+                for dr in -dist..=dist {
+                    let rem = dist - dr.abs();
+                    let dcs: &[isize] = if rem == 0 { &[0] } else { &[-rem, rem] };
+                    for &dc in dcs {
+                        let nc = want_c as isize + dc;
+                        let nr = want_r as isize + dr;
+                        if nc >= 0 && (nc as usize) < cols && nr >= 0 {
+                            let cand = (nc as usize, nr as usize);
+                            if occ.insert(cand) {
+                                return cand;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut sr = 0usize;
+            let mut sc = 0usize;
+            while !occ.insert((sc, sr)) {
+                sc += 1;
+                if sc >= cols {
+                    sc = 0;
+                    sr += 1;
+                }
+            }
+            (sc, sr)
+        };
+
+        for (id, by) in &d.offsets {
+            let (sx, sy) = landing((pt.x, pt.y), *by, d.rows);
+            let lx = (sx - r.left - self.content_x) as f32 / scale;
+            let ly = (sy - r.top - self.content_y) as f32 / scale + self.scroll_y;
+            let want_c = (((lx - m.pad_x) / m.cell_w.max(1.0)).floor() as isize)
+                .clamp(0, cols as isize - 1) as usize;
+            let want_r = (((ly - m.pad_y) / m.cell_h.max(1.0)).floor().max(0.0)) as usize;
+            let (c, r) = pick_free(want_c, want_r, &mut occupied);
+            out.push((*id, [c as u16, r as u16]));
+        }
+        out
+    }
+
     /// A folder item under a client-pixel point, excluding any icons being dragged. The
     /// Recycle Bin and a shortcut to a local folder count too (`item_drop_folder`).
     fn folder_drop_target(
@@ -2010,6 +2129,7 @@ impl FenceViewState {
             return Some(i);
         };
         if self.places_freely()
+            || self.fence_free_active()
             || self.is_portal && (d.from != self.active || self.sort != SortMode::Manual)
         {
             return Some(i);
@@ -2057,6 +2177,7 @@ impl FenceViewState {
         }
         if let Some(d) = internal
             && !self.places_freely()
+            && !self.fence_free_active()
             && (!self.is_portal || d.from == self.active)
         {
             match self.room_insertion(cx, cy, d) {

@@ -327,6 +327,7 @@ const CMD_FENCE_HIDE_EMPTY: u32 = 305;
 const CMD_FENCE_DESKTOP_LAYOUT: u32 = 306;
 /// 自由摆放 in the 「桌面」 fence menu (on only while it is arranged like the desktop).
 const CMD_FENCE_FREE_PLACEMENT: u32 = 398;
+const CMD_FENCE_RUN_RULES: u32 = 399;
 /// 小图标 … 大图标: one id per `layout::ICON_SIZE_PRESETS` entry, in its order.
 const CMD_FENCE_ICON_FIRST: u32 = 310;
 const CMD_FENCE_ICON_LAST: u32 = CMD_FENCE_ICON_FIRST + ICON_SIZE_PRESETS.len() as u32 - 1;
@@ -1365,7 +1366,7 @@ impl App {
         if self.single_folder_of(items).is_some() {
             menu.item(
                 CMD_ITEM_PORTAL,
-                pecofence_core::i18n::text("在桌面显示此文件夹"),
+                pecofence_core::i18n::text("展开为桌面文件夹栅栏"),
                 false,
                 false,
             )
@@ -2290,6 +2291,14 @@ impl App {
                 !f.desktop_layout,
             );
         } else {
+            if f.kind == FenceKind::Virtual && f.tool.is_none() {
+                menu.item(
+                    CMD_FENCE_FREE_PLACEMENT,
+                    pecofence_core::i18n::text("自由摆放"),
+                    f.free_placement,
+                    f.view.layout != ViewLayout::Icons,
+                );
+            }
             menu.item(
                 CMD_FENCE_DELETE,
                 pecofence_core::i18n::text("删除栅栏"),
@@ -2298,6 +2307,12 @@ impl App {
             )
             .icon(glyph::DELETE);
         }
+        menu.item(
+            CMD_FENCE_RUN_RULES,
+            pecofence_core::i18n::text("按规则整理桌面"),
+            false,
+            false,
+        );
         let add_menu = PopupMenu::new();
         add_menu
             .item(
@@ -2568,6 +2583,15 @@ impl App {
             }
             CMD_FENCE_FREE_PLACEMENT => {
                 self.set_fence_free_placement(fence, !f.free_placement, "fence menu")
+            }
+            CMD_FENCE_RUN_RULES => {
+                let has_enabled = self.state.config.rules.list.iter().any(|r| r.enabled);
+                if has_enabled {
+                    self.queue.push(Command::ApplyRulesNow);
+                } else {
+                    self.toast("请先在「整理规则」页启用至少一条自动分类规则".to_string());
+                    self.open_settings_page("rules", None);
+                }
             }
             _ => return,
         }

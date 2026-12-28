@@ -1316,6 +1316,7 @@ impl AppState {
             );
             let mut f = Fence::new(title, FenceKind::Virtual, geo);
             f.view.icon_size = icon;
+            f.open_folders_inside = true;
             ids.push(f.id);
             fences.push(f);
             y += h + gap;
@@ -1342,6 +1343,7 @@ impl AppState {
         // as off.
         inbox.desktop_layout = true;
         inbox.free_placement = true;
+        inbox.open_folders_inside = true;
         fences.push(inbox);
         // Custom default: start in enhanced Liquid Glass with theme corners, live wallpaper
         // realtime capture, standard single-copy desktop icon takeover (restored cleanly on exit
@@ -4351,6 +4353,8 @@ impl AppState {
             .cloned()?;
         let geo = geometry::normalize(px, &work);
         let mut fence = Fence::new(title, FenceKind::Virtual, geo);
+        fence.open_folders_inside = true;
+        fence.rolled_up = false;
         // 新栅栏也用这些设置: the look and layout kept for new fences.
         fence.view = self.config.settings.new_fence_view();
         fence.appearance = (self.config.settings.new_fences.as_ref()).map(|n| n.appearance.clone());

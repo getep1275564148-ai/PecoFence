@@ -5199,6 +5199,13 @@ impl App {
             Command::SoftBinRestoreTo { ids, target_hwnd } => {
                 self.soft_bin_restore_to(&ids, target_hwnd);
             }
+            Command::DropInFreeFence {
+                fence,
+                from,
+                items,
+                cells,
+                centres,
+            } => self.drop_in_free_fence(fence, from, items, cells, centres),
             Command::SoftBinPermanentDelete { ids } => self.soft_bin_permanent_delete(ids),
             Command::SoftBinEmptyToSystemRecycle => self.soft_bin_empty_to_system_recycle(),
             Command::SoftBinEmptyToBackup => self.soft_bin_empty_to_backup(),

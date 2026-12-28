@@ -792,6 +792,16 @@ pub enum Command {
         ids: Vec<uuid::Uuid>,
         target_hwnd: Option<HWND>,
     },
+    /// Free grid-slot drop inside a normal fence (`freePlacement = true`): moves items if they
+    /// came from another fence, stores their non-overlapping `[col, row]` cells, and glides them
+    /// smoothly into place.
+    DropInFreeFence {
+        fence: FenceId,
+        from: FenceId,
+        items: Vec<ItemId>,
+        cells: Vec<(ItemId, [u16; 2])>,
+        centres: Vec<(ItemId, (i32, i32))>,
+    },
     /// Permanently delete selected (or all, when `ids` is empty) soft-bin items via Windows'
     /// native `IFileOperation` confirmation dialog, bypassing the System Recycle Bin.
     SoftBinPermanentDelete {

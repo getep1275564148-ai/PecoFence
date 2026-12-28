@@ -801,10 +801,34 @@ impl App {
         self.state.inbox_id().filter(|_| area).unwrap_or(fence)
     }
 
-    /// 自由摆放 of the 「桌面」 fence arranged like the desktop, and of the other monitors'
-    /// loose areas with it.
+    /// 自由摆放 of the 「桌面」 fence arranged like the desktop, or free grid-slot placement
+    /// inside a normal virtual fence.
     pub(super) fn set_fence_free_placement(&mut self, fence: FenceId, on: bool, from: &str) {
         let fence = self.desk_switches_of(fence);
+        let is_normal_virtual = self
+            .state
+            .fence(fence)
+            .is_some_and(|f| f.kind == FenceKind::Virtual && f.tool.is_none() && !f.is_loose_area());
+        if is_normal_virtual {
+            let host = self.state.host_of(fence);
+            if on && self.state.fence(fence).is_some_and(|f| f.desktop_cells.is_empty())
+                && let Some(w) = self.fences.get(&host)
+                && w.active_fence() == fence
+            {
+                let snap = w.snapshot_grid_cells();
+                if !snap.is_empty() {
+                    self.state.set_desktop_cells(fence, &snap);
+                }
+            }
+            tracing::info!(%fence, on, from, "normal fence free grid-slot placement switched");
+            self.state.set_free_placement(fence, on);
+            if on {
+                self.state.set_sort(fence, SortMode::Manual);
+            }
+            self.apply_fence_view(host);
+            self.schedule_save();
+            return;
+        }
         let cells = self.state.fence(fence).map_or(0, |f| f.desktop_cells.len());
         tracing::info!(%fence, on, from, saved_cells = cells, "free placement switched");
         self.state.set_free_placement(fence, on);
@@ -818,6 +842,28 @@ impl App {
             self.want_windows_places();
         }
         self.arrange_desktop_fence();
+        self.schedule_save();
+    }
+
+    /// Places items dropped inside a normal fence with free grid-slot placement enabled,
+    /// persisting non-overlapping `[col, row]` cells and gliding each icon smoothly into place.
+    pub(super) fn drop_in_free_fence(
+        &mut self,
+        fence: FenceId,
+        from: FenceId,
+        items: Vec<ItemId>,
+        cells: Vec<(ItemId, [u16; 2])>,
+        centres: Vec<(ItemId, (i32, i32))>,
+    ) {
+        if from != fence && !items.is_empty() {
+            self.move_items(&items, fence);
+        }
+        self.state.set_desktop_cells(fence, &cells);
+        let host = self.state.host_of(fence);
+        self.apply_fence_view(host);
+        if let Some(w) = self.fences.get(&host) {
+            w.land_moved_icons(&centres);
+        }
         self.schedule_save();
     }
 

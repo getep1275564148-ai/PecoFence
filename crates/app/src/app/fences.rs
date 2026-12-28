@@ -474,6 +474,11 @@ impl App {
             w.set_columns_visible(shown.view.columns_visible.unwrap_or([true; 3]));
             w.set_group_by_date(shown.view.group_by_date);
             w.set_sort_indicator(self.state.shown_sort(&shown), shown.view.reverse);
+            let fence_free = (shown.kind == FenceKind::Virtual
+                && shown.tool.is_none()
+                && shown.free_placement)
+                .then(|| shown.desktop_cells.clone());
+            w.set_fence_free(fence_free);
             w.set_auto_height(f.view.auto_height);
             if w.is_rolled() != f.rolled_up {
                 w.set_rolled(f.rolled_up);

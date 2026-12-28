@@ -867,6 +867,15 @@ impl FenceViewState {
                         .placed_freely(self.places_freely()),
                 )
             }
+            None if self.fence_free_active() => {
+                // Free grid-slot placement inside a normal fence (`Fence::free_placement`):
+                // each item stays in its saved `[col, row]` cell with automatic slot avoidance.
+                let (slots, content_h) = self.fence_free_slots(width_dip);
+                let mut grid = Grid::grouped(self.grid_metrics(), width_dip, n, &[]);
+                grid = grid.with_slots(slots, n).placed_freely(true);
+                grid.content_height = grid.content_height.max(content_h);
+                ItemLayout::Grid(grid)
+            }
             None => {
                 let line_h = self.chrome.label_line_h();
                 // A zoomed fence lays the same grid out at a larger scale; at rest the grid is
@@ -880,6 +889,103 @@ impl FenceViewState {
                 ItemLayout::Grid(grid)
             }
         }
+    }
+
+    /// Whether free grid-slot placement is active on this normal (non-bare) fence.
+    pub(super) fn fence_free_active(&self) -> bool {
+        !self.bare()
+            && !self.shows_tool()
+            && self.layout == ViewLayout::Icons
+            && self.fence_free.is_some()
+    }
+
+    /// Number of grid columns available inside this fence at `width_dip`.
+    pub(super) fn fence_free_cols(&self, width_dip: f32) -> usize {
+        let m = self.grid_metrics();
+        (((width_dip - 2.0 * m.pad_x) / m.cell_w.max(1.0)).floor() as usize).max(1)
+    }
+
+    /// Resolves non-overlapping `[col, row]` cells for every item in a free-placement normal
+    /// fence, returning pixel-aligned `CellRect`s and the resulting content height (DIPs).
+    pub(super) fn fence_free_slots(&self, width_dip: f32) -> (Vec<CellRect>, f32) {
+        let m = self.grid_metrics();
+        let cols = self.fence_free_cols(width_dip);
+        let saved = self.fence_free.as_ref();
+        let mut occupied: HashSet<(usize, usize)> = HashSet::with_capacity(self.items.len());
+        let mut assigned: Vec<Option<(usize, usize)>> = vec![None; self.items.len()];
+        // First pass: honor every valid non-colliding saved slot.
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(&[c, r]) = saved.and_then(|map| map.get(&item.id)) {
+                let col = (c as usize).min(cols - 1);
+                let row = r as usize;
+                if occupied.insert((col, row)) {
+                    assigned[i] = Some((col, row));
+                }
+            }
+        }
+        // Second pass: place unplaced or colliding items into the first free slot.
+        let mut scan_r = 0usize;
+        let mut scan_c = 0usize;
+        for slot in &mut assigned {
+            if slot.is_some() {
+                continue;
+            }
+            while !occupied.insert((scan_c, scan_r)) {
+                scan_c += 1;
+                if scan_c >= cols {
+                    scan_c = 0;
+                    scan_r += 1;
+                }
+            }
+            *slot = Some((scan_c, scan_r));
+        }
+        let mut max_row = 0usize;
+        let slots: Vec<CellRect> = assigned
+            .into_iter()
+            .map(|cell| {
+                let (c, r) = cell.unwrap_or((0, 0));
+                max_row = max_row.max(r);
+                CellRect {
+                    x: m.pad_x + c as f32 * m.cell_w,
+                    y: m.pad_y + r as f32 * m.cell_h,
+                    w: m.cell_w,
+                    h: m.cell_h,
+                }
+            })
+            .collect();
+        let content_h = if slots.is_empty() {
+            m.pad_y * 2.0
+        } else {
+            m.pad_y * 2.0 + (max_row + 1) as f32 * m.cell_h
+        };
+        (slots, content_h)
+    }
+
+    /// Snapshots each item's current `[col, row]` cell in this normal fence.
+    pub(super) fn snapshot_current_grid_cells(&self) -> Vec<(ItemId, [u16; 2])> {
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let width_dip = (cw as f32 / scale).max(64.0);
+        let m = self.grid_metrics();
+        let cols = self.fence_free_cols(width_dip);
+        if self.fence_free_active() {
+            let (slots, _) = self.fence_free_slots(width_dip);
+            return self
+                .items
+                .iter()
+                .zip(slots.iter())
+                .map(|(it, s)| {
+                    let c = ((s.x - m.pad_x) / m.cell_w.max(1.0)).round().max(0.0) as u16;
+                    let r = ((s.y - m.pad_y) / m.cell_h.max(1.0)).round().max(0.0) as u16;
+                    (it.id, [c, r])
+                })
+                .collect();
+        }
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id, [(i % cols) as u16, (i / cols) as u16]))
+            .collect()
     }
 
     /// Icon edge in DIPs for the current layout (rows: 20 DIPs at the default icon size). The

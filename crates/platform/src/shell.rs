@@ -1135,7 +1135,9 @@ pub fn shell_image(path: &Path, size_px: u32, icon_only: bool) -> Result<ShellIm
     let item = shell_item(path)?;
     let factory: IShellItemImageFactory = item.cast()?;
     let mut flags = SIIGBF_BIGGERSIZEOK as u32;
-    if icon_only {
+    // Never request a content thumbnail for OneDrive / cloud-only placeholder files:
+    // Windows downloads online-only files to extract thumbnails unless SIIGBF_ICONONLY is set.
+    if icon_only || file_attributes(path) & ATTRS_NOT_HERE != 0 {
         flags |= SIIGBF_ICONONLY as u32;
     }
     // SAFETY: COM/GDI/WIC calls; the HBITMAP is deleted after conversion.

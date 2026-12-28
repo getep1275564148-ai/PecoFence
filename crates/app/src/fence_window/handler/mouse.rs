@@ -425,12 +425,13 @@ pub(super) fn on_lbuttondown(
             );
             let mut cmd_to_push: Option<Command> = None;
             let mut arm_empty_timer = false;
+            let mut started_row_press = false;
             if let Some(sb) = v.soft_bin.as_mut() {
                 use pecofence_render::soft_bin_ui::SoftBinHit;
                 match hit {
                     SoftBinHit::Item(idx) => {
-                        if let Some(row) = sb.rows.get_mut(idx) {
-                            row.selected = !row.selected;
+                        if idx < sb.rows.len() {
+                            started_row_press = true;
                         }
                     }
                     SoftBinHit::RestoreBtn => {
@@ -453,8 +454,17 @@ pub(super) fn on_lbuttondown(
                     SoftBinHit::None => {}
                 }
             }
+            if started_row_press
+                && let pecofence_render::soft_bin_ui::SoftBinHit::Item(idx) = hit
+            {
+                let spt = window::cursor_pos();
+                v.soft_bin_drag = Some((idx, (spt.x, spt.y)));
+            }
             let _ = v.redraw_soft_bin();
             drop(guard);
+            if started_row_press {
+                window::set_capture(hwnd);
+            }
             if arm_empty_timer {
                 window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
             }
@@ -853,6 +863,16 @@ pub(super) fn on_lbuttonup(
     let Some(v) = guard.as_mut() else {
         return Some(0);
     };
+    // Soft Recycle Bin row click (released before exceeding drag threshold -> toggle selection).
+    if let Some((idx, _)) = v.soft_bin_drag.take() {
+        if let Some(sb) = v.soft_bin.as_mut()
+            && let Some(row) = sb.rows.get_mut(idx)
+        {
+            row.selected = !row.selected;
+        }
+        let _ = v.redraw_soft_bin();
+        return Some(0);
+    }
     // Each surface is rasterised at most once for the release: the flags
     // collect what changed, the redraws come last.
     let mut need_content = had_marquee || had_scroll || note_press == Some(true);
@@ -1448,8 +1468,9 @@ pub(super) fn on_rbuttonup(
         menu.item(2, "全选", false, !has_items);
         menu.item(3, "取消全选", false, selected_ids.is_empty());
         menu.separator();
-        menu.item(4, "清空至备份（零硬删）", false, !has_items);
-        menu.item(5, "打开备份文件夹", false, false);
+        menu.item(4, "移至系统回收站", false, !has_items);
+        menu.item(5, "归档至本地备份（零删除）", false, !has_items);
+        menu.item(6, "打开备份文件夹", false, false);
         menu.windows_11_look();
         let chosen = menu.show_context(hwnd, pt.x, pt.y);
         match chosen {
@@ -1495,7 +1516,8 @@ pub(super) fn on_rbuttonup(
                     window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
                 }
             }
-            5 => queue.push(Command::SoftBinOpenBackups),
+            5 if has_items => queue.push(Command::SoftBinEmptyToBackup),
+            6 => queue.push(Command::SoftBinOpenBackups),
             _ => {}
         }
         return Some(0);

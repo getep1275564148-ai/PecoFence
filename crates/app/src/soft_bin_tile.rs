@@ -12,7 +12,7 @@
 
 use crate::anchor::AnchorCell;
 use crate::commands::{Command, CommandQueue};
-use crate::fence_window::FenceContext;
+use crate::fence_window::{BackdropMode, BackdropSets, FenceContext, LiveFrames};
 use pecofence_platform::dragdrop::{
     self, DragPoint, DropEffect, DropHandler, DropTargetRegistration, IDataObject,
 };
@@ -21,18 +21,27 @@ use pecofence_platform::window::{
     self, ClassOptions, StandardCursor, Window, WindowBuilder, WindowClass, style,
 };
 use pecofence_platform::{HWND, POINT, RECT, monitors, msg};
+use pecofence_render::gpu_glass::GpuGlass;
 use pecofence_render::motion::{self, Curve, Motion};
-use pecofence_render::soft_bin_ui::{MASTER_TILE_DIP, MasterBinTile, SoftBinLook};
-use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack};
+use pecofence_render::soft_bin_ui::{
+    MASTER_TILE_DIP, MasterBinTile, SoftBinLook, TileGlassBackdrop,
+};
+use pecofence_render::{
+    BitmapCache, ContainerVisual, DesktopWindowTarget, Panel, RenderStack,
+};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows_core::Result;
 
 pub const SOFT_BIN_TILE_CLASS: &str = "PecoFence.SoftBinTile";
 /// Posted from `shadow::set_drag` when icon/file drag state toggles so the single 84×84 Master
 /// Recycle Bin subtly cues the user without spawning a duplicate floating trash dock.
 const WM_TILE_DRAG: u32 = msg::WM_APP + 77;
+/// Lightweight 280 ms GPU elastic "gulp" animation timer when items land in the bin (0% CPU at rest).
+const TIMER_TILE_GULP: usize = 71;
+const GULP_DURATION: Duration = Duration::from_millis(280);
 
 thread_local! {
     static TILE_HWND: Cell<isize> = const { Cell::new(0) };
@@ -52,11 +61,16 @@ pub fn on_drag_active(active: bool) {
 }
 
 struct TileView {
+    hwnd: HWND,
     panel: Panel,
     stack: Rc<RenderStack>,
     tile: MasterBinTile,
     root: ContainerVisual,
     motion: Rc<Motion>,
+    gpu_glass: GpuGlass,
+    bitmaps: Rc<RefCell<BitmapCache>>,
+    backdrops: Rc<BackdropSets>,
+    live_frames: Rc<LiveFrames>,
     look: SoftBinLook,
     dpi: u32,
     size_dip: f32,
@@ -65,6 +79,7 @@ struct TileView {
     hot_drop: bool,
     pointer_hover: bool,
     drag_active: bool,
+    gulp_started: Option<Instant>,
     /// Left-button press state for distinguishing click vs free desktop drag.
     press: Option<TilePress>,
 }
@@ -77,22 +92,142 @@ struct TilePress {
 }
 
 impl TileView {
+    fn gulp_flash(&self) -> f32 {
+        let Some(started) = self.gulp_started else {
+            return 0.0;
+        };
+        let t = (started.elapsed().as_secs_f32() / GULP_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        // Quick bright peak in the first 90ms, smooth fade-out through 280ms.
+        if t < 0.25 {
+            t / 0.25
+        } else {
+            (1.0 - (t - 0.25) / 0.75).max(0.0)
+        }
+    }
+
     fn draw(&mut self) -> bool {
-        let (sz, look, hot, hover, drag_cue, count) = (
+        let (sz, look, hot, hover, drag_cue, count, dpi) = (
             self.size_dip,
             self.look,
             self.hot_drop,
             self.pointer_hover,
             self.drag_active,
             self.item_count,
+            self.dpi,
         );
-        let drawn = |v: &Self| {
-            v.panel.draw(v.dpi, |s, _, _| {
-                v.tile.draw(s, sz, sz, &look, hot, hover, drag_cue, count)
-            })
+        let scale = dpi as f32 / 96.0;
+        let gulp_flash = self.gulp_flash();
+        let wr = window::window_rect(self.hwnd);
+        let screen_rect = [wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top];
+        let wallpaper = self
+            .backdrops
+            .for_mode(BackdropMode::Acrylic)
+            .clone();
+        let live_frames = self.live_frames.clone();
+        let live = live_frames
+            .under((screen_rect[0], screen_rect[1], screen_rect[2], screen_rect[3]))
+            .map(|f| f.glass(scale));
+        let bitmaps_rc = self.bitmaps.clone();
+
+        let ok = {
+            let mut bitmaps = bitmaps_rc.borrow_mut();
+            let glass_bg = TileGlassBackdrop {
+                gpu_glass: &mut self.gpu_glass,
+                bitmaps: &mut bitmaps,
+                wallpaper: &wallpaper,
+                screen_rect,
+                scale,
+                live,
+            };
+            !matches!(
+                self.panel.draw(dpi, |s, _, _| {
+                    self.tile.draw(
+                        s,
+                        sz,
+                        sz,
+                        &look,
+                        hot,
+                        hover,
+                        drag_cue,
+                        gulp_flash,
+                        count,
+                        Some(glass_bg),
+                    )
+                }),
+                Ok(false)
+            )
         };
-        let ok = !matches!(drawn(self), Ok(false));
-        ok || (self.panel.recreate(&self.stack).is_ok() && !matches!(drawn(self), Ok(false)))
+        if ok {
+            return true;
+        }
+        if self.panel.recreate(&self.stack).is_ok() {
+            let mut bitmaps = bitmaps_rc.borrow_mut();
+            let live = live_frames
+                .under((screen_rect[0], screen_rect[1], screen_rect[2], screen_rect[3]))
+                .map(|f| f.glass(scale));
+            let glass_bg = TileGlassBackdrop {
+                gpu_glass: &mut self.gpu_glass,
+                bitmaps: &mut bitmaps,
+                wallpaper: &wallpaper,
+                screen_rect,
+                scale,
+                live,
+            };
+            return !matches!(
+                self.panel.draw(dpi, |s, _, _| {
+                    self.tile.draw(
+                        s,
+                        sz,
+                        sz,
+                        &look,
+                        hot,
+                        hover,
+                        drag_cue,
+                        gulp_flash,
+                        count,
+                        Some(glass_bg),
+                    )
+                }),
+                Ok(false)
+            );
+        }
+        false
+    }
+
+    fn start_gulp(&mut self) {
+        self.gulp_started = Some(Instant::now());
+        let center = self.size_px as f32 * 0.5;
+        self.motion.set_center(&self.root, center, center);
+        self.motion.set_scale(&self.root, 0.86);
+        self.draw();
+        window::set_timer(self.hwnd, TIMER_TILE_GULP, 16);
+    }
+
+    fn tick_gulp(&mut self) {
+        let Some(started) = self.gulp_started else {
+            window::kill_timer(self.hwnd, TIMER_TILE_GULP);
+            return;
+        };
+        let t = (started.elapsed().as_secs_f32() / GULP_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        let center = self.size_px as f32 * 0.5;
+        self.motion.set_center(&self.root, center, center);
+        if t >= 1.0 {
+            self.gulp_started = None;
+            window::kill_timer(self.hwnd, TIMER_TILE_GULP);
+            self.motion.set_scale(&self.root, 1.0);
+            self.draw();
+            return;
+        }
+        // 3-phase elastic gulp: squash (0.86) -> rebound overshoot (1.07) -> smooth settle (1.0).
+        let scale = if t < 0.35 {
+            let u = t / 0.35;
+            0.86 + (1.07 - 0.86) * (1.0 - (1.0 - u) * (1.0 - u))
+        } else {
+            let u = (t - 0.35) / 0.65;
+            1.07 - 0.07 * (1.0 - (1.0 - u).powi(3))
+        };
+        self.motion.set_scale(&self.root, scale);
+        self.draw();
     }
 
     fn set_hot_drop(&mut self, hot: bool) {
@@ -309,11 +444,16 @@ impl SoftBinTile {
         root.set_opacity(1.0);
 
         let shared = Rc::new(RefCell::new(TileView {
+            hwnd,
             panel,
             stack: ctx.stack.clone(),
             tile,
             root,
             motion: ctx.motion.clone(),
+            gpu_glass: GpuGlass::default(),
+            bitmaps: ctx.bitmaps.clone(),
+            backdrops: ctx.backdrops.borrow().clone(),
+            live_frames: ctx.live_frames.borrow().clone(),
             look,
             dpi,
             size_dip: sz as f32 / scale,
@@ -322,6 +462,7 @@ impl SoftBinTile {
             hot_drop: false,
             pointer_hover: false,
             drag_active: false,
+            gulp_started: None,
             press: None,
         }));
         shared.borrow_mut().draw();
@@ -361,6 +502,30 @@ impl SoftBinTile {
             let mut v = shared.borrow_mut();
             v.look = look;
             v.draw();
+        }
+    }
+
+    pub fn set_backdrops(&self, backdrops: Rc<BackdropSets>) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            let mut v = shared.borrow_mut();
+            v.backdrops = backdrops;
+            v.draw();
+        }
+    }
+
+    pub fn set_live_frames(&self, live_frames: Rc<LiveFrames>) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            let mut v = shared.borrow_mut();
+            v.live_frames = live_frames;
+            if v.look.use_gpu_glass {
+                v.draw();
+            }
+        }
+    }
+
+    pub fn play_trash_anim(&self) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            shared.borrow_mut().start_gulp();
         }
     }
 
@@ -408,6 +573,10 @@ fn handle_msg(
             shared.borrow_mut().set_drag_active(_wparam != 0);
             Some(0)
         }
+        msg::WM_TIMER if _wparam == TIMER_TILE_GULP => {
+            shared.borrow_mut().tick_gulp();
+            Some(0)
+        }
         msg::WM_SETCURSOR => {
             window::set_standard_cursor(StandardCursor::Hand);
             Some(1)
@@ -429,6 +598,14 @@ fn handle_msg(
                     let sz = v.size_px;
                     drop(v);
                     move_tile_no_activate(hwnd, nx, ny, sz, sz);
+                    // Live-refract the wallpaper beneath the tile's new position & keep expanded
+                    // SoftBin panel gliding right beside the tile.
+                    shared.borrow_mut().draw();
+                    queue.push(Command::SoftBinTileMoved {
+                        x: nx,
+                        y: ny,
+                        dragging: true,
+                    });
                 }
                 return Some(0);
             }
@@ -466,7 +643,11 @@ fn handle_msg(
             if let Some(p) = press {
                 let r = window::window_rect(hwnd);
                 if p.moved {
-                    queue.push(Command::SoftBinTileMoved { x: r.left, y: r.top });
+                    queue.push(Command::SoftBinTileMoved {
+                        x: r.left,
+                        y: r.top,
+                        dragging: false,
+                    });
                 } else {
                     queue.push(Command::ToggleMasterSoftBin { anchor: r });
                 }
@@ -486,19 +667,21 @@ fn handle_msg(
             menu.item(1, "打开 / 收起软回收站", false, false);
             menu.item(2, "自定义回收站外观…", false, false);
             menu.separator();
-            let empty_lbl = if count > 0 {
-                format!("清空至备份（{count} 项）")
+            let recycle_lbl = if count > 0 {
+                format!("移至系统回收站（{count} 项）")
             } else {
-                "清空至备份".to_string()
+                "移至系统回收站".to_string()
             };
-            menu.item(3, &empty_lbl, false, count == 0);
-            menu.item(4, "打开备份文件夹", false, false);
+            menu.item(3, &recycle_lbl, false, count == 0);
+            menu.item(4, "归档至本地备份（零删除）", false, count == 0);
+            menu.item(5, "打开备份文件夹", false, false);
             menu.windows_11_look();
             match menu.show_context(hwnd, pt.x, pt.y) {
                 1 => queue.push(Command::ToggleMasterSoftBin { anchor: r }),
                 2 => queue.push(Command::OpenSoftBinAppearance),
-                3 if count > 0 => queue.push(Command::SoftBinEmptyToBackup),
-                4 => queue.push(Command::SoftBinOpenBackups),
+                3 if count > 0 => queue.push(Command::SoftBinEmptyToSystemRecycle),
+                4 if count > 0 => queue.push(Command::SoftBinEmptyToBackup),
+                5 => queue.push(Command::SoftBinOpenBackups),
                 _ => {}
             }
             Some(0)

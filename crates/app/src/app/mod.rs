@@ -5195,11 +5195,17 @@ impl App {
             Command::SoftBinRestore { ids } => {
                 self.soft_bin_restore(&ids);
             }
+            Command::SoftBinRestoreTo { ids, target_hwnd } => {
+                self.soft_bin_restore_to(&ids, target_hwnd);
+            }
+            Command::SoftBinEmptyToSystemRecycle => self.soft_bin_empty_to_system_recycle(),
             Command::SoftBinEmptyToBackup => self.soft_bin_empty_to_backup(),
             Command::SoftBinOpenBackups => self.soft_bin_open_backups(),
             Command::CreateSoftBinFence { x, y } => self.create_or_focus_soft_bin_fence(x, y),
             Command::ToggleMasterSoftBin { anchor } => self.toggle_master_soft_bin(anchor),
-            Command::SoftBinTileMoved { x, y } => self.soft_bin.set_tile_pos(x, y),
+            Command::SoftBinTileMoved { x, y, dragging } => {
+                self.on_soft_bin_tile_moved(x, y, dragging);
+            }
             Command::OpenSoftBinAppearance => self.open_soft_bin_appearance(),
             Command::DesktopMarquee(event) => self.on_desktop_marquee(event),
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),

@@ -1684,6 +1684,9 @@ impl App {
         for window in self.fences.values() {
             window.set_backdrops(backdrops.clone());
         }
+        if let Some(tile) = &self.soft_bin_tile {
+            tile.set_backdrops(backdrops.clone());
+        }
         // How long ago each change signal came: none before a refresh the poll found means the
         // signals did not reach this process.
         let [setting_change, desktop_key, desktops_key, themes_folder] =

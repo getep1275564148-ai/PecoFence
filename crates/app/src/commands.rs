@@ -787,6 +787,13 @@ pub enum Command {
     SoftBinRestore {
         ids: Vec<uuid::Uuid>,
     },
+    /// Restore dragged entries from the soft recycle bin onto the desktop or a specific target fence.
+    SoftBinRestoreTo {
+        ids: Vec<uuid::Uuid>,
+        target_hwnd: Option<HWND>,
+    },
+    /// Move all items currently in the soft recycle bin directly to Windows' System Recycle Bin.
+    SoftBinEmptyToSystemRecycle,
     /// Move all items currently in the soft recycle bin into a timestamped backup directory.
     SoftBinEmptyToBackup,
     /// Open the soft recycle bin's timestamped backup directory in Explorer.
@@ -800,10 +807,12 @@ pub enum Command {
     ToggleMasterSoftBin {
         anchor: RECT,
     },
-    /// Persist the 84x84 desktop Master Soft Recycle Bin tile's screen position.
+    /// Move the expanded Soft Recycle Bin panel along with the 84x84 Master Tile (and persist
+    /// `tile_pos` once dragging finishes).
     SoftBinTileMoved {
         x: i32,
         y: i32,
+        dragging: bool,
     },
     /// Open「设置 › 栅栏 › 外观」to customize the Soft Recycle Bin's Liquid Glass appearance.
     OpenSoftBinAppearance,

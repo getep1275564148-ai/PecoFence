@@ -442,6 +442,8 @@ pub struct FenceViewState {
     /// 软回收站: dual-layer zero-hard-delete soft recycle bin fence view.
     pub(super) soft_bin: Option<SoftBinView>,
     pub(super) soft_bin_panel: Option<pecofence_render::soft_bin_ui::SoftBinPanel>,
+    /// Pending drag-out from a soft recycle bin row: `(row_idx, screen_press_xy)`.
+    pub(super) soft_bin_drag: Option<(usize, (i32, i32))>,
     /// The clock's time and date text sizes (DIPs) as last drawn, and as last logged.
     pub(super) clock_text: (f32, f32),
     pub(super) clock_text_logged: (f32, f32),

@@ -6,12 +6,14 @@
 //!    trash icon and sleek count badge.
 //! 4. `SoftBinPanel`: expanded Global Soft Recycle Bin fence list + pinned bottom action bar.
 
-use crate::backdrop::Image;
+use crate::backdrop::{Image, MonitorBackdrop};
 use crate::bitmaps::BitmapCache;
-use crate::theme::{Theme, font_icons, font_text, with_alpha};
+use crate::gpu_glass::{GpuGlass, LiveGlass};
+use crate::theme::{Lens, Theme, font_icons, font_text, with_alpha};
+use std::rc::Rc;
 use windows_canvas::{
-    ColorF, DrawingSession, FontWeight, ParagraphAlignment, Rect, RoundedRect, TextAlignment,
-    TextFormat, Vector2, WordWrapping,
+    ColorF, DrawingSession, FontWeight, GradientStop, ParagraphAlignment, Rect, RoundedRect,
+    TextAlignment, TextFormat, Vector2, WordWrapping,
 };
 use windows_core::Result;
 
@@ -42,16 +44,20 @@ pub struct SoftBinLook {
     pub icon: ColorF,
     pub accent: ColorF,
     pub corner_radius: f32,
+    pub blur_dip: f32,
+    pub refraction: f32,
+    pub rim_light: f32,
+    pub use_gpu_glass: bool,
 }
 
 impl Default for SoftBinLook {
     fn default() -> Self {
         Self {
             bg: ColorF {
-                r: 0.08,
-                g: 0.10,
-                b: 0.15,
-                a: 0.72,
+                r: 0.06,
+                g: 0.08,
+                b: 0.12,
+                a: 0.42,
             },
             sheen: ColorF {
                 r: 1.0,
@@ -65,7 +71,7 @@ impl Default for SoftBinLook {
                 b: 1.0,
                 a: 0.24,
             },
-            rim_width: 1.0,
+            rim_width: 0.9,
             icon: ColorF {
                 r: 0.96,
                 g: 0.97,
@@ -79,8 +85,23 @@ impl Default for SoftBinLook {
                 a: 1.0,
             },
             corner_radius: 22.0,
+            blur_dip: 10.0,
+            refraction: 1.0,
+            rim_light: 0.65,
+            use_gpu_glass: true,
         }
     }
+}
+
+/// Optional real GPU Liquid Glass wallpaper sampling context for the 84×84 Master Tile.
+pub struct TileGlassBackdrop<'a> {
+    pub gpu_glass: &'a mut GpuGlass,
+    pub bitmaps: &'a mut BitmapCache,
+    pub wallpaper: &'a Rc<Vec<MonitorBackdrop>>,
+    /// Screen-space window rect `[x, y, w, h]` in physical pixels.
+    pub screen_rect: [i32; 4],
+    pub scale: f32,
+    pub live: Option<LiveGlass<'a>>,
 }
 
 /// Draws a crisp vector sculpted trash-can icon centered at `(cx, cy)` with nominal size `sz` DIPs.
@@ -148,8 +169,9 @@ fn draw_trash_icon(
     Ok(())
 }
 
-/// Draws a sleek liquid-glass squircle icon tile (used by both the 76×76 drag dock and 84×84
-/// desktop Master Recycle Bin tile). Zero clutter text; only icon + optional numeric count badge.
+/// Draws a sleek liquid-glass squircle icon tile with optional live GPU wallpaper blur +
+/// Snell refraction + chromatic dispersion rim. Zero clutter text; only icon + optional badge.
+#[allow(clippy::too_many_arguments)]
 fn draw_bin_tile(
     s: &DrawingSession<'_>,
     badge_fmt: &TextFormat,
@@ -159,7 +181,9 @@ fn draw_bin_tile(
     hot_drop: bool,
     pointer_hover: bool,
     drag_cue: bool,
+    gulp_flash: f32,
     badge_count: usize,
+    glass_bg: Option<TileGlassBackdrop<'_>>,
 ) -> Result<()> {
     s.clear(ColorF {
         r: 0.0,
@@ -174,21 +198,77 @@ fn draw_bin_tile(
     let max_r = ((rect.right - rect.left).min(rect.bottom - rect.top)) * 0.5;
     let radius = look.corner_radius.clamp(6.0, max_r);
 
+    // Real GPU Liquid Glass pass (wallpaper blur + Snell bezel refraction + chromatic prism).
+    let mut drew_gpu_glass = false;
+    if look.use_gpu_glass
+        && let Some(mut bg_ctx) = glass_bg
+        && !bg_ctx.wallpaper.is_empty()
+    {
+        let pad_px = (pad * bg_ctx.scale).round() as i32;
+        let iw = (bg_ctx.screen_rect[2] - pad_px * 2).max(1);
+        let ih = (bg_ctx.screen_rect[3] - pad_px * 2).max(1);
+        let inner_px = [
+            bg_ctx.screen_rect[0] + pad_px,
+            bg_ctx.screen_rect[1] + pad_px,
+            iw,
+            ih,
+        ];
+        bg_ctx.gpu_glass.set_frost_dip(Some(look.blur_dip));
+        bg_ctx.gpu_glass.set_lens(Lens {
+            refraction: look.refraction,
+            rim_light: if hot_drop {
+                (look.rim_light + 0.5).max(1.0)
+            } else {
+                look.rim_light
+            },
+        });
+        let hover_lift = if hot_drop || drag_cue {
+            1.0
+        } else if pointer_hover {
+            0.55
+        } else {
+            0.0
+        };
+        let mut live = bg_ctx.live;
+        if let Some(l) = live.as_mut() {
+            l.frost_sigma = look.blur_dip * bg_ctx.scale;
+        }
+        if bg_ctx
+            .gpu_glass
+            .draw(
+                s,
+                &mut bg_ctx.bitmaps.glass_wallpaper,
+                bg_ctx.wallpaper,
+                inner_px,
+                ih,
+                Vector2::new(pad_px as f32, pad_px as f32),
+                bg_ctx.scale,
+                radius,
+                1.0,
+                hover_lift,
+                live.as_ref(),
+            )
+            .is_ok()
+        {
+            drew_gpu_glass = true;
+        }
+    }
+
     let (fill, rim_color, rim_w, icon_color) = if hot_drop {
         (
             ColorF {
                 r: 0.78,
                 g: 0.13,
                 b: 0.21,
-                a: 0.90,
+                a: if drew_gpu_glass { 0.76 } else { 0.90 },
             },
             ColorF {
                 r: 1.0,
                 g: 0.68,
                 b: 0.72,
-                a: 0.85,
+                a: 0.88,
             },
-            1.6,
+            1.5,
             ColorF {
                 r: 1.0,
                 g: 0.97,
@@ -197,74 +277,107 @@ fn draw_bin_tile(
             },
         )
     } else if drag_cue {
+        let veil_scale = if drew_gpu_glass { 0.65 } else { 1.0 };
         let cued_bg = ColorF {
             r: (look.bg.r + 0.08).min(1.0),
             g: look.bg.g,
             b: look.bg.b,
-            a: (look.bg.a + 0.10).min(0.86),
+            a: ((look.bg.a + 0.08) * veil_scale).clamp(0.12, 0.82),
         };
         let cued_rim = ColorF {
             r: 1.0,
             g: 0.62,
             b: 0.68,
-            a: 0.55,
+            a: 0.58,
         };
-        (cued_bg, cued_rim, 1.25, look.icon)
+        (cued_bg, cued_rim, 1.2, look.icon)
     } else if pointer_hover {
+        let veil_scale = if drew_gpu_glass { 0.60 } else { 1.0 };
         let boosted_bg = ColorF {
-            r: (look.bg.r + 0.06).min(1.0),
-            g: (look.bg.g + 0.06).min(1.0),
-            b: (look.bg.b + 0.06).min(1.0),
-            a: (look.bg.a + 0.08).min(0.95),
+            r: (look.bg.r + 0.05).min(1.0),
+            g: (look.bg.g + 0.05).min(1.0),
+            b: (look.bg.b + 0.05).min(1.0),
+            a: ((look.bg.a + 0.06) * veil_scale).clamp(0.08, 0.88),
         };
-        let boosted_rim = with_alpha(look.rim, (look.rim.a + 0.18).min(0.9));
-        (boosted_bg, boosted_rim, look.rim_width.max(1.0), look.icon)
+        let boosted_rim = with_alpha(look.rim, (look.rim.a + 0.16).min(0.85));
+        (boosted_bg, boosted_rim, look.rim_width.max(0.9), look.icon)
     } else {
-        (look.bg, look.rim, look.rim_width, look.icon)
+        let veil_scale = if drew_gpu_glass { 0.58 } else { 1.0 };
+        let veil_bg = ColorF {
+            a: (look.bg.a * veil_scale).clamp(0.04, 0.88),
+            ..look.bg
+        };
+        (veil_bg, look.rim, look.rim_width, look.icon)
     };
 
-    // Main glass squircle fill.
-    s.fill_rounded_rect(
-        &RoundedRect::uniform(rect, radius),
-        &s.create_solid_brush(fill)?,
-    );
-
-    // Subtle upper liquid-glass specular sheen.
-    let sheen_r = Rect::new(
-        rect.left + 8.0,
-        rect.top + 1.5,
-        rect.right - 8.0,
-        rect.top + (rect.bottom - rect.top) * 0.34,
-    );
-    let sheen_c = if hot_drop {
-        ColorF {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.16,
-        }
-    } else {
-        look.sheen
-    };
-    if sheen_c.a > 0.005 {
+    // Translucent smoked/light/tinted veil over the refracted GPU glass.
+    if fill.a > 0.005 {
         s.fill_rounded_rect(
-            &RoundedRect::uniform(sheen_r, (radius - 6.0).max(4.0)),
-            &s.create_solid_brush(sheen_c)?,
+            &RoundedRect::uniform(rect, radius),
+            &s.create_solid_brush(fill)?,
         );
     }
 
-    // Soft anti-aliased hairline rim (omitted cleanly when user sets 边框高光 = 0%).
-    if rim_w > 0.05 && rim_color.a > 0.01 {
+    // Crisp diagonal Liquid Glass Fresnel specular wash (upper-left catchlight).
+    let sheen_a = if hot_drop { 0.18 } else { look.sheen.a };
+    if sheen_a > 0.005 {
+        let sheen_grad = s.create_linear_gradient(
+            Vector2::new(rect.left, rect.top),
+            Vector2::new(rect.right * 0.72, rect.bottom * 0.72),
+            &[
+                GradientStop::new(0.0, ColorF::new(1.0, 1.0, 1.0, sheen_a)),
+                GradientStop::new(0.45, ColorF::TRANSPARENT),
+                GradientStop::new(1.0, ColorF::new(1.0, 1.0, 1.0, sheen_a * 0.28)),
+            ],
+        )?;
+        s.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &sheen_grad);
+    }
+
+    // Recycle "gulp" flash overlay when an item drops cleanly into the bin.
+    let gf = gulp_flash.clamp(0.0, 1.0);
+    if gf > 0.01 {
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(rect, radius),
+            &s.create_solid_brush(ColorF {
+                r: 0.96,
+                g: 0.34,
+                b: 0.42,
+                a: 0.38 * gf,
+            })?,
+        );
+    }
+
+    // Directional Fresnel hairline rim (omitted cleanly when user sets 边框高光 = 0%).
+    if (rim_w > 0.05 && rim_color.a > 0.01) || gf > 0.01 {
         let inset = Rect::new(
             rect.left + 0.5,
             rect.top + 0.5,
             rect.right - 0.5,
             rect.bottom - 0.5,
         );
+        let eff_rim = if gf > 0.01 {
+            ColorF {
+                r: 1.0,
+                g: 0.74,
+                b: 0.78,
+                a: (rim_color.a + 0.55 * gf).min(0.95),
+            }
+        } else {
+            rim_color
+        };
+        let rim_grad = s.create_linear_gradient(
+            Vector2::new(inset.left, inset.top),
+            Vector2::new(inset.right, inset.bottom),
+            &[
+                GradientStop::new(0.0, eff_rim),
+                GradientStop::new(0.48, with_alpha(eff_rim, eff_rim.a * 0.28)),
+                GradientStop::new(1.0, with_alpha(eff_rim, eff_rim.a * 0.72)),
+            ],
+        )?;
         s.draw_rounded_rect(
             &RoundedRect::uniform(inset, (radius - 0.5).max(1.0)),
-            &s.create_solid_brush(rim_color)?,
-            rim_w,
+            &rim_grad,
+            rim_w.max(if gf > 0.01 { 1.4 } else { 0.0 }),
         );
     }
 
@@ -350,7 +463,19 @@ impl TrashDockPill {
         drag_count: usize,
     ) -> Result<()> {
         let badge = if hot && drag_count > 1 { drag_count } else { 0 };
-        draw_bin_tile(s, &self.badge_fmt, width, height, look, hot, false, false, badge)
+        draw_bin_tile(
+            s,
+            &self.badge_fmt,
+            width,
+            height,
+            look,
+            hot,
+            false,
+            false,
+            0.0,
+            badge,
+            None,
+        )
     }
 }
 
@@ -368,6 +493,7 @@ impl MasterBinTile {
         Ok(Self { badge_fmt })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         s: &DrawingSession<'_>,
@@ -377,7 +503,9 @@ impl MasterBinTile {
         hot_drop: bool,
         pointer_hover: bool,
         drag_cue: bool,
+        gulp_flash: f32,
         item_count: usize,
+        glass_bg: Option<TileGlassBackdrop<'_>>,
     ) -> Result<()> {
         draw_bin_tile(
             s,
@@ -388,7 +516,9 @@ impl MasterBinTile {
             hot_drop,
             pointer_hover,
             drag_cue,
+            gulp_flash,
             item_count,
+            glass_bg,
         )
     }
 }
@@ -767,7 +897,7 @@ impl SoftBinPanel {
             with_alpha(theme.text_secondary, 0.55)
         };
         s.draw_text(
-            "清空至备份",
+            "移至系统回收站",
             &self.btn_fmt,
             &empty_r,
             &s.create_solid_brush(empty_ink)?,

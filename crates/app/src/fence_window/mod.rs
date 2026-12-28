@@ -66,6 +66,7 @@ pub(crate) use dnd::internal_drag_snapshot;
 #[derive(Clone)]
 pub struct SoftBinRowView {
     pub id: uuid::Uuid,
+    pub stored_path: std::path::PathBuf,
     pub name: String,
     pub subtitle: String,
     pub icon_key: String,

@@ -263,6 +263,7 @@ impl FenceWindow {
             script_footer_form: "full",
             soft_bin: None,
             soft_bin_panel: None,
+            soft_bin_drag: None,
             note_box_hover: None,
             note_link_hover: None,
             portal_missing: false,

@@ -450,6 +450,26 @@ impl SoftBinStore {
         outcome
     }
 
+    /// Removes manifest entries whose stored files were confirmed moved to Windows' Recycle Bin
+    /// via `IFileOperation`, cleaning up empty slot folders and persisting the manifest.
+    pub fn remove_recycled_entries(&mut self, ids: &[Uuid]) -> usize {
+        let wanted: HashSet<Uuid> = ids.iter().copied().collect();
+        let mut removed = 0usize;
+        self.manifest.entries.retain(|e| {
+            if wanted.contains(&e.id) && !e.stored_path.exists() {
+                cleanup_empty_slot(&e.stored_path, &self.store_root);
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        if removed > 0 {
+            let _ = self.save();
+        }
+        removed
+    }
+
     /// Atomically persists the manifest via `<manifest>.tmp` + rename.
     pub fn save(&self) -> io::Result<()> {
         if let Some(parent) = self.manifest_path.parent() {

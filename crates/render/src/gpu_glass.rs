@@ -302,14 +302,18 @@ pub struct Stats {
     pub controls: u64,
 }
 
-/// kube.io's SVG chain: displace the backdrop once, let a moderately saturated copy of the
-/// refracted backdrop show through the specular ring, then softly light the ring itself.
+/// kube.io + liquid-glass-react inspired optical constants:
+/// - Body gets a gentle 1.26× saturation lift for luminous glass clarity.
+/// - Bevel rim gets 2.4× saturation plus opposing R/B chromatic dispersion shifts.
+const BODY_SATURATION: f32 = 1.26;
 const RIM_SATURATION: f32 = 2.4;
+/// Maximum RGB prism separation (in DIPs) at `refraction = 1.0` along the curved bezel.
+const DISPERSION_DIP: f32 = 1.65;
 /// The most a plate's lens map is stretched or squeezed in height while a title row glides
 /// (`GpuGlass::draw`'s `rest_h`): a 36 DIP row over a plate 150 DIP high or more.
 const MAX_STRETCH: f32 = 1.33;
-/// Refined, subtle default rim light (scaled by `theme.lens.rim_light` so users can tune 0%..150%).
-const RIM_LIGHT: f32 = 0.24;
+/// Refined, luminous default rim light (scaled by `theme.lens.rim_light` so users can tune 0%..150%).
+const RIM_LIGHT: f32 = 0.28;
 
 /// feColorMatrix `saturate` (Rec. 709 luma weights) in D2D's input-row layout.
 fn saturation_matrix(s: f32) -> [f32; 20] {
@@ -346,6 +350,8 @@ struct Effects {
     frost_sigma: Option<u32>,
     position: b::ID2D1Effect,
     displace: b::ID2D1Effect,
+    shift_r: b::ID2D1Effect,
+    shift_b: b::ID2D1Effect,
     light: b::ID2D1Effect,
     output: b::ID2D1Effect,
     plate_brush: b::ID2D1ImageBrush,
@@ -361,6 +367,7 @@ struct Effects {
     stretched_to: Option<u32>,
     opacity: Option<u32>,
     light_level: Option<u32>,
+    dispersion_px: Option<u32>,
 }
 
 impl Effects {
@@ -399,6 +406,14 @@ impl Effects {
             b::D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT,
             b::D2D1_CHANNEL_SELECTOR_G,
         )?;
+        let body_sat = effect(&b::CLSID_D2D1ColorMatrix)?;
+        color_matrix(&body_sat, saturation_matrix(BODY_SATURATION))?;
+        property(
+            &body_sat,
+            b::D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT,
+            b::D2D1_PROPERTY_TYPE_BOOL,
+            &1u32,
+        )?;
         let saturate = effect(&b::CLSID_D2D1ColorMatrix)?;
         color_matrix(&saturate, saturation_matrix(RIM_SATURATION))?;
         property(
@@ -407,6 +422,34 @@ impl Effects {
             b::D2D1_PROPERTY_TYPE_BOOL,
             &1u32,
         )?;
+        // Prismatic chromatic dispersion (warm-red / cool-cyan split) confined strictly to the
+        // curved specular bevel ring (`ring_scale`) so interior text stays razor sharp.
+        let shift_r = effect(&b::CLSID_D2D12DAffineTransform)?;
+        let tint_r = effect(&b::CLSID_D2D1ColorMatrix)?;
+        color_matrix(
+            &tint_r,
+            [
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 0.10, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.22,
+                0.0, 0.0, 0.0, 0.0,
+            ],
+        )?;
+        let rim_r = effect(&b::CLSID_D2D1AlphaMask)?;
+        let shift_b = effect(&b::CLSID_D2D12DAffineTransform)?;
+        let tint_b = effect(&b::CLSID_D2D1ColorMatrix)?;
+        color_matrix(
+            &tint_b,
+            [
+                0.0, 0.0, 0.0, 0.0,
+                0.0, 0.42, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 0.20,
+                0.0, 0.0, 0.0, 0.0,
+            ],
+        )?;
+        let rim_b = effect(&b::CLSID_D2D1AlphaMask)?;
         // Input 1 (the ring) arrives with the geometry.
         let rim = effect(&b::CLSID_D2D1AlphaMask)?;
         let light = effect(&b::CLSID_D2D1ColorMatrix)?;
@@ -443,16 +486,27 @@ impl Effects {
             frost.SetInput(0, &border.GetOutput()?, true);
             position.SetInput(0, &frost.GetOutput()?, true);
             displace.SetInput(0, &position.GetOutput()?, true);
+            body_sat.SetInput(0, &displace.GetOutput()?, true);
             saturate.SetInput(0, &displace.GetOutput()?, true);
             rim.SetInput(0, &saturate.GetOutput()?, true);
-            composite.SetInputCount(3).ok()?;
-            composite.SetInput(0, &displace.GetOutput()?, true);
+            shift_r.SetInput(0, &saturate.GetOutput()?, true);
+            tint_r.SetInput(0, &shift_r.GetOutput()?, true);
+            rim_r.SetInput(0, &tint_r.GetOutput()?, true);
+            shift_b.SetInput(0, &saturate.GetOutput()?, true);
+            tint_b.SetInput(0, &shift_b.GetOutput()?, true);
+            rim_b.SetInput(0, &tint_b.GetOutput()?, true);
+            composite.SetInputCount(5).ok()?;
+            composite.SetInput(0, &body_sat.GetOutput()?, true);
             composite.SetInput(1, &rim.GetOutput()?, true);
-            composite.SetInput(2, &light.GetOutput()?, true);
+            composite.SetInput(2, &rim_r.GetOutput()?, true);
+            composite.SetInput(3, &rim_b.GetOutput()?, true);
+            composite.SetInput(4, &light.GetOutput()?, true);
             output.SetInput(0, &composite.GetOutput()?, true);
             map_scale.SetInput(0, &map_border.GetOutput()?, true);
             displace.SetInput(1, &map_scale.GetOutput()?, true);
             rim.SetInput(1, &ring_scale.GetOutput()?, true);
+            rim_r.SetInput(1, &ring_scale.GetOutput()?, true);
+            rim_b.SetInput(1, &ring_scale.GetOutput()?, true);
             light.SetInput(0, &ring_scale.GetOutput()?, true);
             context.CreateImageBrush(&output.GetOutput()?, &plate_props, None)?
         };
@@ -465,6 +519,8 @@ impl Effects {
             frost_sigma: Some(0.0f32.to_bits()),
             position,
             displace,
+            shift_r,
+            shift_b,
             light,
             output,
             plate_brush,
@@ -479,6 +535,7 @@ impl Effects {
             stretched_to: None,
             opacity: None,
             light_level: Some(RIM_LIGHT.to_bits()),
+            dispersion_px: None,
         })
     }
 
@@ -565,6 +622,17 @@ impl Effects {
         if self.light_level != Some(level.to_bits()) {
             color_matrix(&self.light, light_matrix(level))?;
             self.light_level = Some(level.to_bits());
+        }
+        Ok(())
+    }
+
+    fn set_dispersion(&mut self, shift_px: f32) -> Result<()> {
+        let shift_px = shift_px.clamp(0.0, 6.0);
+        if self.dispersion_px != Some(shift_px.to_bits()) {
+            let dy = shift_px * 0.55;
+            matrix(&self.shift_r, [1.0, 0.0, 0.0, 1.0, shift_px, dy])?;
+            matrix(&self.shift_b, [1.0, 0.0, 0.0, 1.0, -shift_px, -dy])?;
+            self.dispersion_px = Some(shift_px.to_bits());
         }
         Ok(())
     }
@@ -940,6 +1008,7 @@ impl GpuGlass {
         // Hover lifts the rim light with the application's existing animation clock.
         effects
             .set_light(RIM_LIGHT * self.lens.rim_light * (1.0 + 0.35 * hover.clamp(0.0, 1.0)))?;
+        effects.set_dispersion(DISPERSION_DIP * scale * self.lens.refraction.clamp(0.0, 1.5))?;
         let area = b::D2D_RECT_F {
             left: 0.0,
             top: 0.0,

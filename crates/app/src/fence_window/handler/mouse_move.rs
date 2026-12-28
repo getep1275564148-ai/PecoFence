@@ -52,6 +52,79 @@ pub(super) fn on_mousemove(
     v.note_lock_drag((pt.x, pt.y));
     v.forget_arrow_click((pt.x, pt.y));
     v.forget_view_rest((pt.x, pt.y));
+    // Soft Recycle Bin: drag a row out onto the desktop or any normal fence to restore it.
+    if let Some((idx, start)) = v.soft_bin_drag {
+        if !window::key_down_async(msg::VK_LBUTTON) {
+            v.soft_bin_drag = None;
+        } else {
+            let spt = window::cursor_pos();
+            let (tx, ty) = window::drag_threshold();
+            if (spt.x - start.0).abs() >= tx || (spt.y - start.1).abs() >= ty {
+                v.soft_bin_drag = None;
+                let (ids, paths): (Vec<uuid::Uuid>, Vec<std::path::PathBuf>) = v
+                    .soft_bin
+                    .as_ref()
+                    .map(|sb| {
+                        let multi = sb.rows.get(idx).is_some_and(|r| r.selected);
+                        if multi {
+                            sb.rows
+                                .iter()
+                                .filter(|r| r.selected)
+                                .map(|r| (r.id, r.stored_path.clone()))
+                                .unzip()
+                        } else if let Some(r) = sb.rows.get(idx) {
+                            (vec![r.id], vec![r.stored_path.clone()])
+                        } else {
+                            (Vec::new(), Vec::new())
+                        }
+                    })
+                    .unwrap_or_default();
+                drop(guard);
+                if window::get_capture() == hwnd {
+                    window::release_capture();
+                }
+                if !ids.is_empty() && !paths.is_empty() {
+                    let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+                    if let Ok(obj) = dragdrop::data_object_for_paths(&refs) {
+                        let released: std::rc::Rc<
+                            std::cell::RefCell<Option<(HWND, String, bool)>>,
+                        > = Default::default();
+                        let skip_drop: dragdrop::SkipDrop = {
+                            let released = released.clone();
+                            Box::new(move |_keys| {
+                                let (hit, class, on_desktop) = window_under_cursor();
+                                let root = desktop::root_ancestor(hit);
+                                *released.borrow_mut() = Some((root, class.clone(), on_desktop));
+                                on_desktop
+                                    || class == "PecoFence.Fence"
+                                    || class == crate::soft_bin_tile::SOFT_BIN_TILE_CLASS
+                            })
+                        };
+                        let _ = dragdrop::do_drag_drop(
+                            hwnd,
+                            &obj,
+                            dragdrop::ALL_EFFECTS,
+                            Some(skip_drop),
+                            None,
+                        );
+                        if let Some((target_root, class, on_desktop)) = released.borrow_mut().take()
+                            && target_root != hwnd
+                            && class != crate::soft_bin_tile::SOFT_BIN_TILE_CLASS
+                            && (on_desktop || class == "PecoFence.Fence")
+                        {
+                            queue.push(Command::SoftBinRestoreTo {
+                                ids,
+                                target_hwnd: (class == "PecoFence.Fence").then_some(target_root),
+                            });
+                        }
+                    }
+                }
+                return Some(0);
+            }
+            drop(guard);
+            return Some(0);
+        }
+    }
     if !v.rolled_up && v.soft_bin.is_some() && y >= v.content_y && x >= v.content_x {
         let scale = v.scale();
         let (cw, ch) = v.content_size_px();

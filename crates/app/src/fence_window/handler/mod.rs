@@ -639,7 +639,7 @@ impl FenceWindow {
                         };
                         if done {
                             window::kill_timer(hwnd, TIMER_SOFT_BIN_EMPTY);
-                            h.queue.push(Command::SoftBinEmptyToBackup);
+                            h.queue.push(Command::SoftBinEmptyToSystemRecycle);
                         }
                         Some(0)
                     }

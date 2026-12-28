@@ -1117,6 +1117,16 @@ const TAB_BADGE_H: f32 = 16.0;
 const TAB_BADGE_PAD: f32 = 5.0;
 const TAB_BADGE_GAP: f32 = 6.0;
 
+/// Horizontal inset of the title-row hover/merge capsule so large outer corners (up to 28 DIP)
+/// stay strictly concentric and never protrude past the outer rounded border.
+fn liquid_header_inset_x(theme: &Theme) -> f32 {
+    if theme.liquid_glass {
+        4.0f32.max((theme.corner_radius - 14.0) * 0.48 + 4.0)
+    } else {
+        4.0
+    }
+}
+
 /// Nested controls share the fence's radius, inset from its outer edge and limited by
 /// their own height. This also applies to hover, pressed, drop and merge feedback.
 pub fn header_control_radius(theme: &Theme, rect: Rect) -> f32 {
@@ -1627,27 +1637,70 @@ fn draw_plate(
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
     let rim_rect = px.ring(shape, radius);
     if matches!(backdrop, Backdrop::GpuGlass { .. }) {
-        // GpuGlass already renders the refracted specular bevel ring; add only a whisper-soft
-        // antialiased outer hairline scaled by `theme.lens.rim_light` (0 = borderless).
+        // Subtle Apple Liquid Glass diagonal top-left specular wash + inner depth hairline +
+        // Fresnel outer rim scaled by `theme.lens.rim_light` (0 = borderless).
         let rim_strength = theme.lens.rim_light.clamp(0.0, 2.0);
         if rim_strength > 0.01 {
             let dark_backdrop = theme.text_primary.r > 0.5;
-            let top_a = (if dark_backdrop { 0.22 } else { 0.34 }) * rim_strength * (1.0 + 0.25 * pill_a) * plate_a;
-            let mid_a = (if dark_backdrop { 0.06 } else { 0.10 }) * rim_strength * plate_a;
-            let bot_a = (if dark_backdrop { 0.12 } else { 0.18 }) * rim_strength * plate_a;
+            let white = ColorF::new(1.0, 1.0, 1.0, 1.0);
+            let sheen = bitmaps.linear_gradient(
+                session,
+                (0.0, plate_top),
+                (width * 0.55, (plate_top + height * 0.55).max(plate_top + 1.0)),
+                &[
+                    GradientStop::new(
+                        0.0,
+                        with_alpha(
+                            white,
+                            (if dark_backdrop { 0.065 } else { 0.12 })
+                                * rim_strength.min(1.2)
+                                * (1.0 + 0.20 * pill_a)
+                                * plate_a,
+                        ),
+                    ),
+                    GradientStop::new(0.42, ColorF::TRANSPARENT),
+                    GradientStop::new(1.0, ColorF::TRANSPARENT),
+                ],
+            )?;
+            session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &*sheen);
+
+            // Inner 1px depth contour (subtle shadow/thickness inside the glass edge).
+            let inner_inset = 1.5 * px.hair();
+            if shape.width() > inner_inset * 2.0 && shape.height() > inner_inset * 2.0 {
+                let inner_r = RoundedRect::uniform(
+                    Rect::from_xywh(
+                        shape.left + inner_inset,
+                        shape.top + inner_inset,
+                        shape.width() - inner_inset * 2.0,
+                        shape.height() - inner_inset * 2.0,
+                    ),
+                    (radius - inner_inset).max(0.0),
+                );
+                let inner_c = if dark_backdrop {
+                    ColorF::new(0.0, 0.0, 0.0, 0.16 * rim_strength.min(1.2) * plate_a)
+                } else {
+                    ColorF::new(1.0, 1.0, 1.0, 0.22 * rim_strength.min(1.2) * plate_a)
+                };
+                session.draw_rounded_rect(&inner_r, &session.create_solid_brush(inner_c)?, px.hair());
+            }
+
+            let top_a = (if dark_backdrop { 0.34 } else { 0.44 }) * rim_strength * (1.0 + 0.25 * pill_a) * plate_a;
+            let mid_a = (if dark_backdrop { 0.07 } else { 0.11 }) * rim_strength * plate_a;
+            let bot_a = (if dark_backdrop { 0.22 } else { 0.26 }) * rim_strength * plate_a;
             let edge_rgb = if dark_backdrop {
-                ColorF::new(1.0, 1.0, 1.0, 1.0)
+                white
             } else {
                 ColorF::new(0.18, 0.22, 0.30, 1.0)
             };
             let rim = bitmaps.linear_gradient(
                 session,
                 (0.0, plate_top),
-                (width * 0.7, height.max(plate_top + 1.0)),
+                (width * 0.72, height.max(plate_top + 1.0)),
                 &[
-                    GradientStop::new(0.0, with_alpha(edge_rgb, top_a.min(0.65))),
-                    GradientStop::new(0.45, with_alpha(edge_rgb, mid_a.min(0.35))),
-                    GradientStop::new(1.0, with_alpha(edge_rgb, bot_a.min(0.45))),
+                    GradientStop::new(0.0, with_alpha(edge_rgb, top_a.min(0.75))),
+                    GradientStop::new(0.38, with_alpha(edge_rgb, mid_a.min(0.35))),
+                    GradientStop::new(0.72, with_alpha(edge_rgb, (mid_a * 0.7).min(0.25))),
+                    GradientStop::new(1.0, with_alpha(edge_rgb, bot_a.min(0.55))),
                 ],
             )?;
             session.draw_rounded_rect(&rim_rect, &*rim, px.hair());
@@ -3894,7 +3947,13 @@ impl FenceChrome {
         // single-title fence shows an inset pill (SubtleFill, 83 ms fade), never a full-width
         // strip; a tab strip gets its feedback from the individual tab pills instead.
         if pill_a > 0.0 && tabs.len() <= 1 {
-            let row = Rect::from_xywh(4.0, 4.0, (width - 8.0).max(0.0), (title_h - 8.0).max(0.0));
+            let ix = liquid_header_inset_x(theme);
+            let row = Rect::from_xywh(
+                ix,
+                4.0,
+                (width - ix * 2.0).max(0.0),
+                (title_h - 8.0).max(0.0),
+            );
             if theme.liquid_glass {
                 draw_header_glass(session, &backdrop, theme, scale, 1, row, 0.28, pill_a)?;
             } else {
@@ -3920,7 +3979,13 @@ impl FenceChrome {
                     (height - 8.0).max(0.0),
                 )
             } else {
-                Rect::from_xywh(4.0, 4.0, (width - 8.0).max(0.0), (title_h - 8.0).max(0.0))
+                let ix = liquid_header_inset_x(theme);
+                Rect::from_xywh(
+                    ix,
+                    4.0,
+                    (width - ix * 2.0).max(0.0),
+                    (title_h - 8.0).max(0.0),
+                )
             };
             let radius = header_control_radius(theme, row);
             if theme.liquid_glass {
@@ -4697,13 +4762,23 @@ impl FenceChrome {
         }
         let foreground = header_foreground(backdrop, theme, 7, box_r, scale, opacity, tint);
         if theme.liquid_glass && (state.chevron_pressed || state.chevron_hover > 0.0) {
+            // Shrink & shift the circular chevron lens slightly inward on large corner radii so it
+            // sits cleanly inside the title capsule and never pokes past the outer rounded corner.
+            let pad = (2.0 + (theme.corner_radius - 14.0).max(0.0) * 0.16).clamp(2.0, 4.5);
+            let shift_x = ((theme.corner_radius - 16.0).max(0.0) * 0.28).min(4.0);
+            let lens_r = Rect::new(
+                box_r.left + pad - shift_x,
+                box_r.top + pad,
+                box_r.right - pad - shift_x,
+                box_r.bottom - pad,
+            );
             draw_header_glass(
                 session,
                 backdrop,
                 theme,
                 scale,
                 4,
-                box_r,
+                lens_r,
                 if state.chevron_pressed { 0.85 } else { 0.45 },
                 chevron_a
                     * if state.chevron_pressed {

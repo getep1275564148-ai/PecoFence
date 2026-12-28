@@ -192,12 +192,29 @@ impl App {
         let sheen_a = match mat {
             Some(FenceMaterial::Fluent) => 0.03,
             Some(FenceMaterial::Acrylic) => 0.06,
-            _ => if dark_base { 0.10 } else { 0.22 },
+            _ => if dark_base { 0.12 } else { 0.22 },
         };
         let corner_radius = ov
             .and_then(|a| a.corner_radius)
-            .map(|r| (f32::from(r) * 1.25).clamp(6.0, 34.0))
-            .unwrap_or(22.0);
+            .map(|r| f32::from(r).clamp(4.0, 34.0))
+            .unwrap_or(20.0);
+        let blur_dip = ov
+            .and_then(|a| a.glass_blur)
+            .map(|b| b.clamp(0.0, 24.0))
+            .unwrap_or(match mat {
+                Some(FenceMaterial::Frosted) => 18.0,
+                Some(FenceMaterial::Acrylic) => 16.0,
+                _ => 10.0,
+            });
+        let refraction = ov
+            .and_then(|a| a.glass_refraction)
+            .map(|r| r.clamp(0.0, 1.5))
+            .unwrap_or(match mat {
+                Some(FenceMaterial::Frosted) => 0.35,
+                Some(FenceMaterial::Acrylic) => 0.0,
+                _ => 1.0,
+            });
+        let use_gpu_glass = !matches!(mat, Some(FenceMaterial::Fluent));
 
         SoftBinLook {
             bg,
@@ -212,6 +229,10 @@ impl App {
             icon,
             accent: theme.accent,
             corner_radius,
+            blur_dip,
+            refraction,
+            rim_light: rim_strength,
+            use_gpu_glass,
         }
     }
 
@@ -261,6 +282,7 @@ impl App {
                 };
                 SoftBinRowView {
                     id: e.id,
+                    stored_path: e.stored_path.clone(),
                     name: e.display_name.clone(),
                     subtitle,
                     icon_key: format!("softbin:{}", e.id),
@@ -379,6 +401,9 @@ impl App {
             self.refresh_all();
         }
         self.refresh_soft_bin_views();
+        if let Some(tile) = &self.soft_bin_tile {
+            tile.play_trash_anim();
+        }
         self.schedule_save();
 
         tracing::info!(
@@ -391,6 +416,27 @@ impl App {
 
     /// Restores the given soft-bin entry IDs back to their original paths and fences.
     pub(super) fn soft_bin_restore(&mut self, ids: &[uuid::Uuid]) -> usize {
+        self.soft_bin_restore_to(ids, None)
+    }
+
+    /// Restores soft-bin entries and optionally routes them into the fence window `target_hwnd`
+    /// where the user dropped them (used by drag-out restore from the expanded SoftBin panel).
+    pub(super) fn soft_bin_restore_to(
+        &mut self,
+        ids: &[uuid::Uuid],
+        target_hwnd: Option<HWND>,
+    ) -> usize {
+        let explicit_fence = target_hwnd.and_then(|hwnd| {
+            self.fences
+                .iter()
+                .find(|(_, w)| w.hwnd() == hwnd)
+                .map(|(_, w)| w.active_fence())
+                .filter(|id| {
+                    self.state
+                        .fence(*id)
+                        .is_some_and(|f| f.tool != Some(FenceTool::SoftBin))
+                })
+        });
         let outcome = self.soft_bin.restore(ids);
         for (id, err) in &outcome.errors {
             tracing::warn!(%id, error = %err, "soft bin restore failed for item");
@@ -400,7 +446,8 @@ impl App {
             return 0;
         }
         for entry in &outcome.restored {
-            if let Some(fence) = entry.from_fence
+            let dest_fence = explicit_fence.or(entry.from_fence);
+            if let Some(fence) = dest_fence
                 && self.state.fence(fence).is_some()
             {
                 self.pending_routes.push(PendingRoute {
@@ -419,8 +466,67 @@ impl App {
         self.refresh_soft_bin_views();
         self.schedule_save();
         let count = outcome.restored.len();
-        tracing::info!(count, "soft bin restored items");
+        tracing::info!(count, ?explicit_fence, "soft bin restored items");
         count
+    }
+
+    /// Moves all items currently in the soft recycle bin directly into Windows' System Recycle
+    /// Bin via `IFileOperation` (Option A: reversible in System Recycle Bin, zero extra backup step).
+    pub(super) fn soft_bin_empty_to_system_recycle(&mut self) {
+        let entries = self.soft_bin.entries().to_vec();
+        if entries.is_empty() {
+            return;
+        }
+        let ids: Vec<uuid::Uuid> = entries.iter().map(|e| e.id).collect();
+        let paths: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| e.stored_path.exists())
+            .map(|e| e.stored_path.clone())
+            .collect();
+        if !paths.is_empty() {
+            let recycled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            match pecofence_platform::shell::delete_items(&paths, None, false, &recycled) {
+                Ok(_) => {
+                    pecofence_platform::shell::recycle_bin_took_items();
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "soft bin empty to system recycle bin failed");
+                }
+            }
+        }
+        let removed = self.soft_bin.remove_recycled_entries(&ids);
+        self.refresh_soft_bin_views();
+        if removed > 0 {
+            tracing::info!(count = removed, "soft bin emptied to Windows system recycle bin");
+            self.toast(format!("已移至系统回收站（{} 项）", removed));
+        }
+    }
+
+    /// Keeps the expanded Soft Recycle Bin panel gliding cleanly beside the 84×84 Master Tile
+    /// while dragging it, and persists `tile_pos` once dragging finishes.
+    pub(super) fn on_soft_bin_tile_moved(&mut self, x: i32, y: i32, dragging: bool) {
+        if !dragging {
+            self.soft_bin.set_tile_pos(x, y);
+        }
+        let Some(tile) = &self.soft_bin_tile else {
+            return;
+        };
+        let anchor = tile.rect();
+        if let Some(existing) = self
+            .state
+            .fences()
+            .iter()
+            .find(|f| f.tool == Some(FenceTool::SoftBin))
+            .map(|f| f.id)
+        {
+            let host = self.state.host_of(existing);
+            if let Some(w) = self.fences.get(&host)
+                && w.is_visible()
+            {
+                let r = Self::panel_rect_beside_tile(anchor);
+                w.set_bounds(r);
+            }
+        }
     }
 
     /// Moves all items currently in the soft recycle bin into a timestamped backup folder.

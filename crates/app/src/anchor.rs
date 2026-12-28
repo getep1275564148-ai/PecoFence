@@ -576,6 +576,9 @@ pub struct DesktopAnchor {
     /// Fence windows of other virtual desktops than the current one: hidden, and not shown
     /// again by the anchor's own checks.
     off_desktop: std::collections::HashSet<isize>,
+    /// Tool panels intentionally collapsed behind a desktop tile (e.g. SoftBin): hidden, and
+    /// not re-shown by `reanchor`.
+    panel_hidden: std::collections::HashSet<isize>,
     /// Peek in progress: fences are topmost and anchoring is suspended.
     peeking: bool,
     /// Fences (hidden by quick hide) that Peek showed and must hide again afterwards.
@@ -972,6 +975,7 @@ impl DesktopAnchor {
             on_marquee: None,
             quick_hide_excluded: std::collections::HashSet::new(),
             off_desktop: std::collections::HashSet::new(),
+            panel_hidden: std::collections::HashSet::new(),
             peeking: false,
             peek_shown: Vec::new(),
             peek_held: Vec::new(),
@@ -1214,6 +1218,7 @@ impl DesktopAnchor {
         set_desktop_fence(hwnd, false);
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
+        self.panel_hidden.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
         if self.in_hover_front(hwnd) {
             self.clear_hover_front();
@@ -1249,6 +1254,17 @@ impl DesktopAnchor {
         self.set_raw_input_sink(true);
         self.sentinel
             .set_timer(TIMER_SWITCH_FOLLOW_END, SWITCH_FOLLOW_MS);
+    }
+
+    /// Marks a tool panel window as intentionally collapsed behind its desktop tile so
+    /// `reanchor` never pops it back onto the screen.
+    pub fn set_panel_hidden(&mut self, hwnd: HWND, hidden: bool) {
+        if hidden {
+            self.panel_hidden.insert(hwnd.0 as isize);
+            self.end_hover_front(hwnd);
+        } else {
+            self.panel_hidden.remove(&(hwnd.0 as isize));
+        }
     }
 
     /// Marks a fence window as belonging to other virtual desktops (`FenceWindow` hides it).
@@ -2746,6 +2762,7 @@ impl DesktopAnchor {
                 if (hidden || minimized)
                     && !self.quick.fences_hidden
                     && !self.off_desktop.contains(&(w.0 as isize))
+                    && !self.panel_hidden.contains(&(w.0 as isize))
                 {
                     tracing::info!(hwnd = ?w, hidden, minimized, reason, "fence hidden/minimized; showing");
                     desktop::show_no_activate(w);

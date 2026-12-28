@@ -24,12 +24,32 @@ use pecofence_platform::{HWND, POINT, RECT, monitors, msg};
 use pecofence_render::motion::{self, Curve, Motion};
 use pecofence_render::soft_bin_ui::{MASTER_TILE_DIP, MasterBinTile, SoftBinLook};
 use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_core::Result;
 
 pub const SOFT_BIN_TILE_CLASS: &str = "PecoFence.SoftBinTile";
+/// Posted from `shadow::set_drag` when icon/file drag state toggles so the single 84×84 Master
+/// Recycle Bin subtly cues the user without spawning a duplicate floating trash dock.
+const WM_TILE_DRAG: u32 = msg::WM_APP + 77;
+
+thread_local! {
+    static TILE_HWND: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Notifies the single desktop Master Soft Recycle Bin tile that an icon/file drag began or ended.
+pub fn on_drag_active(active: bool) {
+    let raw = TILE_HWND.with(Cell::get);
+    if raw != 0 {
+        window::post_message(
+            HWND(raw as *mut core::ffi::c_void),
+            WM_TILE_DRAG,
+            usize::from(active),
+            0,
+        );
+    }
+}
 
 struct TileView {
     panel: Panel,
@@ -44,6 +64,7 @@ struct TileView {
     item_count: usize,
     hot_drop: bool,
     pointer_hover: bool,
+    drag_active: bool,
     /// Left-button press state for distinguishing click vs free desktop drag.
     press: Option<TilePress>,
 }
@@ -57,16 +78,17 @@ struct TilePress {
 
 impl TileView {
     fn draw(&mut self) -> bool {
-        let (sz, look, hot, hover, count) = (
+        let (sz, look, hot, hover, drag_cue, count) = (
             self.size_dip,
             self.look,
             self.hot_drop,
             self.pointer_hover,
+            self.drag_active,
             self.item_count,
         );
         let drawn = |v: &Self| {
             v.panel.draw(v.dpi, |s, _, _| {
-                v.tile.draw(s, sz, sz, &look, hot, hover, count)
+                v.tile.draw(s, sz, sz, &look, hot, hover, drag_cue, count)
             })
         };
         let ok = !matches!(drawn(self), Ok(false));
@@ -81,9 +103,36 @@ impl TileView {
         self.draw();
         let center = self.size_px as f32 * 0.5;
         self.motion.set_center(&self.root, center, center);
+        let target_scale = if hot {
+            1.12
+        } else if self.drag_active {
+            1.06
+        } else {
+            1.0
+        };
         let _ = self.motion.scale_to(
             &self.root,
-            if hot { 1.08 } else { 1.0 },
+            target_scale,
+            motion::FASTER,
+            Curve::Decelerate,
+        );
+    }
+
+    fn set_drag_active(&mut self, active: bool) {
+        if self.drag_active == active {
+            return;
+        }
+        self.drag_active = active;
+        if !active {
+            self.hot_drop = false;
+        }
+        self.draw();
+        let center = self.size_px as f32 * 0.5;
+        self.motion.set_center(&self.root, center, center);
+        let target_scale = if active { 1.06 } else { 1.0 };
+        let _ = self.motion.scale_to(
+            &self.root,
+            target_scale,
             motion::FASTER,
             Curve::Decelerate,
         );
@@ -272,6 +321,7 @@ impl SoftBinTile {
             item_count,
             hot_drop: false,
             pointer_hover: false,
+            drag_active: false,
             press: None,
         }));
         shared.borrow_mut().draw();
@@ -294,6 +344,7 @@ impl SoftBinTile {
         .map_err(|e| tracing::warn!(error = %e, "master soft bin tile drop target failed"))
         .ok();
 
+        TILE_HWND.with(|slot| slot.set(hwnd.0 as isize));
         tracing::info!(x, y, sz, dpi, item_count, "desktop 84x84 master soft bin tile ready");
         Ok(Self {
             _drop_target: drop_target,
@@ -330,6 +381,12 @@ impl SoftBinTile {
 
 impl Drop for SoftBinTile {
     fn drop(&mut self) {
+        let raw = self.window.hwnd().0 as isize;
+        TILE_HWND.with(|slot| {
+            if slot.get() == raw {
+                slot.set(0);
+            }
+        });
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.unregister_fence(self.window.hwnd());
         }
@@ -347,6 +404,10 @@ fn handle_msg(
 ) -> Option<isize> {
     match m {
         msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+        WM_TILE_DRAG => {
+            shared.borrow_mut().set_drag_active(_wparam != 0);
+            Some(0)
+        }
         msg::WM_SETCURSOR => {
             window::set_standard_cursor(StandardCursor::Hand);
             Some(1)

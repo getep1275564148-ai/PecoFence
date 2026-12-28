@@ -606,6 +606,12 @@ fn backdrop_brightness(images: &[Image]) -> u32 {
     })
 }
 
+/// Cached Explorer desktop wallpaper brightness (`0..=255`), or `None` when not yet read.
+pub(super) fn desktop_wallpaper_brightness() -> Option<i32> {
+    let b = BACKDROP_CHECK[1].load(std::sync::atomic::Ordering::Relaxed);
+    (b >= 0).then_some(b)
+}
+
 /// The last [`check_backdrop`]: the backdrop's brightness and Explorer's own (-1: not read).
 static BACKDROP_CHECK: [std::sync::atomic::AtomicI32; 2] =
     [const { std::sync::atomic::AtomicI32::new(-1) }; 2];

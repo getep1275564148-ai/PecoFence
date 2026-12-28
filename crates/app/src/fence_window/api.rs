@@ -558,10 +558,27 @@ impl FenceWindow {
         show_with_fade(&self.view, self.hwnd(), entrance);
     }
 
-    /// Fades the window out without retiring it (used to collapse the expanded Soft Recycle Bin
-    /// panel back behind its 84x84 desktop Master Tile).
+    /// Fades the window out without retiring it and marks it hidden in `DesktopAnchor` so
+    /// `reanchor` never pops the collapsed Soft Recycle Bin panel back open.
     pub fn hide_panel(&self) {
-        hide_with_fade(&self.view, self.hwnd(), false, false);
+        let hwnd = self.hwnd();
+        if let Ok(mut guard) = self.anchor.try_borrow_mut()
+            && let Some(a) = guard.as_mut()
+        {
+            a.set_panel_hidden(hwnd, true);
+        }
+        hide_with_fade(&self.view, hwnd, false, false);
+    }
+
+    /// Shows a previously hidden tool panel and clears its `DesktopAnchor` hidden marker.
+    pub fn show_panel(&self) {
+        let hwnd = self.hwnd();
+        if let Ok(mut guard) = self.anchor.try_borrow_mut()
+            && let Some(a) = guard.as_mut()
+        {
+            a.set_panel_hidden(hwnd, false);
+        }
+        show_with_fade(&self.view, hwnd, true);
     }
 
     /// Whether the fence window is currently visible on screen.

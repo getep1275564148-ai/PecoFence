@@ -64,7 +64,7 @@ pub fn set_drag(who: u8, on: bool) {
         for (_, frame) in &all {
             let _ = desktop::set_cloak(*frame, now != 0);
         }
-        crate::soft_bin_dock::on_drag_active(now != 0);
+        crate::soft_bin_tile::on_drag_active(now != 0);
         tracing::debug!(
             hidden = now != 0,
             frames = all.len(),

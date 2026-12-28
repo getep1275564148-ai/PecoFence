@@ -2267,6 +2267,24 @@ impl App {
         {
             return;
         }
+        // 软回收站: collapsing the panel hides it back to the 84×84 Master Tile instead of
+        // rolling it into an old horizontal title strip.
+        if rolled
+            && self
+                .state
+                .fence(fence)
+                .is_some_and(|f| f.tool == Some(pecofence_core::FenceTool::SoftBin))
+        {
+            if let Some(w) = self.fences.get(&fence) {
+                w.hide_panel();
+            }
+            if let Some(f) = self.state.fence_mut(fence) {
+                f.rolled_up = false;
+            }
+            self.state.mark_dirty();
+            self.schedule_save();
+            return;
+        }
         // With pushNeighbors on the fences below make room instead.
         if !rolled
             && !self.state.config.settings.roll_up.push_neighbors

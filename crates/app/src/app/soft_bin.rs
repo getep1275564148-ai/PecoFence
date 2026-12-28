@@ -110,24 +110,26 @@ impl App {
         let dark_base = match tone {
             GlassTone::Dark => true,
             GlassTone::Light => false,
-            GlassTone::Clear | GlassTone::Auto => theme.text_primary.r > 0.5,
+            GlassTone::Clear | GlassTone::Auto => super::visuals::desktop_wallpaper_brightness()
+                .map_or(theme.text_primary.r > 0.5, |b| b < 140),
         };
         let mat = ov.and_then(|a| a.material);
         let opacity_scale = ov.and_then(|a| a.opacity).unwrap_or(1.0).clamp(0.15, 1.5);
         let base_alpha = match (tone, mat) {
-            (GlassTone::Clear, _) => 0.36,
-            (_, Some(FenceMaterial::Acrylic)) => 0.84,
-            (_, Some(FenceMaterial::Fluent)) => 0.88,
-            (_, Some(FenceMaterial::Frosted)) => 0.76,
-            _ => 0.68,
+            (GlassTone::Clear, _) => 0.28,
+            (_, Some(FenceMaterial::Acrylic)) => 0.72,
+            (_, Some(FenceMaterial::Fluent)) => 0.82,
+            (_, Some(FenceMaterial::Frosted)) => 0.58,
+            _ if dark_base => 0.46,
+            _ => 0.52,
         };
-        let alpha = (base_alpha * opacity_scale).clamp(0.22, 0.94);
+        let alpha = (base_alpha * opacity_scale).clamp(0.20, 0.90);
 
         let mut bg = if dark_base {
             ColorF {
-                r: 0.08,
-                g: 0.10,
-                b: 0.15,
+                r: 0.06,
+                g: 0.08,
+                b: 0.12,
                 a: alpha,
             }
         } else {
@@ -149,25 +151,25 @@ impl App {
         let rim_strength = ov
             .and_then(|a| a.glass_rim)
             .map(|r| r.clamp(0.0, 1.5))
-            .unwrap_or(0.28);
+            .unwrap_or(0.22);
         let rim_width = if rim_strength <= 0.01 {
             0.0
         } else {
-            (0.9 + rim_strength * 0.45).clamp(0.8, 1.5)
+            (0.85 + rim_strength * 0.35).clamp(0.8, 1.35)
         };
         let rim = if dark_base {
             ColorF {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: (0.14 + rim_strength * 0.42).clamp(0.0, 0.78),
+                a: (0.10 + rim_strength * 0.32).clamp(0.0, 0.62),
             }
         } else {
             ColorF {
                 r: 0.12,
                 g: 0.16,
                 b: 0.24,
-                a: (0.12 + rim_strength * 0.34).clamp(0.0, 0.65),
+                a: (0.10 + rim_strength * 0.26).clamp(0.0, 0.50),
             }
         };
 
@@ -213,26 +215,18 @@ impl App {
         }
     }
 
-    /// Pushes the customized SoftBin look live to both the floating drag dock and desktop tile.
+    /// Pushes the customized SoftBin look live to the single desktop 84×84 Master Tile.
     pub(super) fn sync_soft_bin_appearance(&self) {
         let look = self.compute_soft_bin_look();
-        if let Some(dock) = &self.soft_bin_dock {
-            dock.set_look(look);
-        }
         if let Some(tile) = &self.soft_bin_tile {
             tile.set_look(look);
         }
     }
 
-    /// Initializes the floating drag-time trash dock and the desktop 84×84 Master Recycle Bin tile.
+    /// Initializes the single desktop 84×84 Master Recycle Bin tile (Option A: no duplicate
+    /// floating drag-time dock window).
     pub(super) fn ensure_soft_bin_dock(&mut self) {
         let look = self.compute_soft_bin_look();
-        if self.soft_bin_dock.is_none() {
-            match crate::soft_bin_dock::SoftBinDock::new(&self.ctx, look) {
-                Ok(dock) => self.soft_bin_dock = Some(dock),
-                Err(e) => tracing::warn!(error = %e, "soft bin dock could not be created"),
-            }
-        }
         if self.soft_bin_tile.is_none() {
             let saved_pos = self.soft_bin.tile_pos();
             let count = self.soft_bin.entries().len();
@@ -507,15 +501,20 @@ impl App {
             .map(|f| f.id)
         {
             let host = self.state.host_of(existing);
+            let mut need_unroll = false;
             if let Some(w) = self.fences.get(&host) {
                 if w.is_visible() {
                     w.hide_panel();
                     return;
                 }
+                need_unroll = w.is_rolled();
                 let r = Self::panel_rect_beside_tile(anchor);
                 w.set_bounds(r);
-                w.show(true);
+                w.show_panel();
                 self.queue.push(Command::RaiseFence(w.hwnd()));
+            }
+            if need_unroll {
+                self.set_roll(existing, false);
             }
             self.refresh_soft_bin_views();
             self.sync_soft_bin_appearance();
@@ -570,9 +569,13 @@ impl App {
             .map(|f| f.id)
         {
             let host = self.state.host_of(existing);
+            let need_unroll = self.fences.get(&host).is_some_and(|w| w.is_rolled());
             if let Some(w) = self.fences.get(&host) {
-                w.show(true);
+                w.show_panel();
                 self.queue.push(Command::RaiseFence(w.hwnd()));
+            }
+            if need_unroll {
+                self.set_roll(existing, false);
             }
             self.refresh_soft_bin_views();
             self.sync_soft_bin_appearance();

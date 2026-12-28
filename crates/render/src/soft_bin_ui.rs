@@ -15,10 +15,8 @@ use windows_canvas::{
 };
 use windows_core::Result;
 
-/// Segoe Fluent Icons glyphs for list rows & footer buttons.
+/// Segoe Fluent Icons glyphs for list rows.
 const GLYPH_TRASH: &str = "\u{E74D}";
-const GLYPH_RESTORE: &str = "\u{E777}";
-const GLYPH_ARCHIVE: &str = "\u{E7B8}";
 const GLYPH_FOLDER: &str = "\u{E8B7}";
 const GLYPH_FILE: &str = "\u{E8A5}";
 const GLYPH_CHECK: &str = "\u{E73E}";
@@ -160,6 +158,7 @@ fn draw_bin_tile(
     look: &SoftBinLook,
     hot_drop: bool,
     pointer_hover: bool,
+    drag_cue: bool,
     badge_count: usize,
 ) -> Result<()> {
     s.clear(ColorF {
@@ -197,6 +196,20 @@ fn draw_bin_tile(
                 a: 1.0,
             },
         )
+    } else if drag_cue {
+        let cued_bg = ColorF {
+            r: (look.bg.r + 0.08).min(1.0),
+            g: look.bg.g,
+            b: look.bg.b,
+            a: (look.bg.a + 0.10).min(0.86),
+        };
+        let cued_rim = ColorF {
+            r: 1.0,
+            g: 0.62,
+            b: 0.68,
+            a: 0.55,
+        };
+        (cued_bg, cued_rim, 1.25, look.icon)
     } else if pointer_hover {
         let boosted_bg = ColorF {
             r: (look.bg.r + 0.06).min(1.0),
@@ -337,7 +350,7 @@ impl TrashDockPill {
         drag_count: usize,
     ) -> Result<()> {
         let badge = if hot && drag_count > 1 { drag_count } else { 0 };
-        draw_bin_tile(s, &self.badge_fmt, width, height, look, hot, false, badge)
+        draw_bin_tile(s, &self.badge_fmt, width, height, look, hot, false, false, badge)
     }
 }
 
@@ -363,6 +376,7 @@ impl MasterBinTile {
         look: &SoftBinLook,
         hot_drop: bool,
         pointer_hover: bool,
+        drag_cue: bool,
         item_count: usize,
     ) -> Result<()> {
         draw_bin_tile(
@@ -373,6 +387,7 @@ impl MasterBinTile {
             look,
             hot_drop,
             pointer_hover,
+            drag_cue,
             item_count,
         )
     }
@@ -519,6 +534,13 @@ impl SoftBinPanel {
         height: f32,
         data: &SoftBinDraw<'_>,
     ) -> Result<()> {
+        // Clear the entire DirectComposition content surface so atlas leftovers never ghost through.
+        s.clear(ColorF {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        });
         let footer_top = (height - FOOTER_HEIGHT_DIP).max(0.0);
         let drop_h = data.drop_highlight.clamp(0.0, 1.0);
 
@@ -683,7 +705,7 @@ impl SoftBinPanel {
             &s.create_solid_brush(restore_bg)?,
         );
         let restore_text = if can_restore {
-            format!("{GLYPH_RESTORE} 还原选中 ({})", data.selected_count)
+            format!("还原选中 ({})", data.selected_count)
         } else if !data.footer_summary.is_empty() {
             format!("还原选中 · {}", data.footer_summary)
         } else {
@@ -745,7 +767,7 @@ impl SoftBinPanel {
             with_alpha(theme.text_secondary, 0.55)
         };
         s.draw_text(
-            &format!("{GLYPH_ARCHIVE} 清空至备份"),
+            "清空至备份",
             &self.btn_fmt,
             &empty_r,
             &s.create_solid_brush(empty_ink)?,

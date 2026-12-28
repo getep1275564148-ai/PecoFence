@@ -1922,18 +1922,27 @@ impl App {
             .behavior
             .compact_rolled
             .set(new.roll_up.compact_rolled);
+        self.ctx
+            .behavior
+            .tile_rolled
+            .set(new.roll_up.tile_rolled);
         if new.roll_up.compact_rolled != old.roll_up.compact_rolled
+            || new.roll_up.tile_rolled != old.roll_up.tile_rolled
             || (new.roll_up.compact_rolled
                 && new.roll_up.hide_count_and_chevron != old.roll_up.hide_count_and_chevron)
         {
             tracing::info!(
                 compact = new.roll_up.compact_rolled,
+                tile = new.roll_up.tile_rolled,
                 hide_count = new.roll_up.hide_count_and_chevron,
-                "rolled fences take their rolled width again"
+                "rolled fences take their rolled size again"
             );
             let hosts: Vec<FenceId> = self.fences.keys().copied().collect();
             for host in hosts {
                 self.apply_auto_height(host);
+                if let Some(w) = self.fences.get(&host) {
+                    w.redraw();
+                }
             }
         }
         if new.tab_bar != old.tab_bar {

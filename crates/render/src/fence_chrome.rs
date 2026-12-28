@@ -498,6 +498,50 @@ const STRIP_WASH: f32 = 0.45;
 /// Between the strips and the fence that is open beside them.
 pub const DOCK_GAP: f32 = 2.0;
 
+/// One icon slot inside a collapsed 84×84 DIP Liquid Glass mini-icon tile.
+pub struct MiniTileIcon<'a> {
+    pub key: &'a str,
+    pub image: Option<&'a Image>,
+    pub is_folder: bool,
+}
+
+/// Visual payload for a normal fence collapsed into an 84×84 DIP mini-icon tile.
+pub struct MiniTileDraw<'a> {
+    pub icons: &'a [MiniTileIcon<'a>],
+    pub alpha: f32,
+    pub hover: f32,
+    pub title: &'a str,
+}
+
+/// Truncates a fence title to fit cleanly inside the 84 DIP hover micro-pill,
+/// counting wide CJK characters as 2 display units and ASCII as 1.
+pub fn truncate_tile_title(title: &str, max_units: usize) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let units = |c: char| -> usize {
+        if c.is_ascii() { 1 } else { 2 }
+    };
+    let total: usize = trimmed.chars().map(units).sum();
+    if total <= max_units {
+        return trimmed.to_string();
+    }
+    let budget = max_units.saturating_sub(2);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in trimmed.chars() {
+        let u = units(ch);
+        if used + u > budget {
+            break;
+        }
+        out.push(ch);
+        used += u;
+    }
+    out.push('…');
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StripLook {
     /// The strip lies at the right edge of the screen; its corners there are square.
@@ -4605,6 +4649,173 @@ impl FenceChrome {
         (text + 2.0 * DOCK_STRIP_PAD)
             .ceil()
             .clamp(*DOCK_STRIP_H.start(), *DOCK_STRIP_H.end())
+    }
+
+    /// Draws a collapsed normal fence as an 84×84 DIP Liquid Glass mini-icon tile
+    /// (2×2 grid for ≤4 items, 3×3 grid for ≥5 items, minimalist at rest with hover title pill).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_tile(
+        &self,
+        session: &DrawingSession<'_>,
+        bitmaps: &mut BitmapCache,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        backdrop: Backdrop<'_>,
+        opacity: f32,
+        state: TitleState,
+        style: FenceStyle,
+        tile: MiniTileDraw<'_>,
+    ) -> Result<()> {
+        session.clear(ColorF::TRANSPARENT);
+        let opacity = opacity.clamp(0.4, 1.8);
+        let plate_a = 1.0 - state.plate_clear.clamp(0.0, 1.0);
+        let outer = Rect::from_xywh(0.0, 0.0, width, height);
+        let side = width.min(height);
+        let radius = theme.corner_radius.min(side * 0.42).max(12.0);
+        if plate_a > 0.0 {
+            draw_plate(
+                session,
+                bitmaps,
+                theme,
+                scale,
+                width,
+                height,
+                outer,
+                0.0,
+                radius,
+                &backdrop,
+                opacity,
+                plate_a,
+                0.0,
+                state.hover,
+                style,
+                false,
+            )?;
+        }
+
+        let a = tile.alpha.clamp(0.0, 1.0);
+        if a <= 0.005 {
+            return Ok(());
+        }
+        let hover = tile.hover.clamp(0.0, 1.0);
+
+        // Subtle glass lift sheen on hover.
+        if hover > 0.01 {
+            let sheen = session.create_solid_brush(ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.08 * hover * a,
+            })?;
+            session.fill_rounded_rect(&RoundedRect::uniform(outer, radius), &sheen);
+        }
+
+        let count = tile.icons.len().min(9);
+        let cx = width * 0.5;
+        let cy = height * 0.5;
+        let morph_scale = 0.88 + 0.12 * a;
+
+        if count == 0 {
+            // Minimalist vector folder outline for an empty fence tile.
+            let fw = 30.0 * morph_scale;
+            let fh = 22.0 * morph_scale;
+            let body = Rect::from_xywh(cx - fw * 0.5, cy - fh * 0.5 + 2.0, fw, fh);
+            let tab = Rect::from_xywh(body.left, body.top - 4.5, fw * 0.44, 6.0);
+            let ink = with_alpha(theme.text_primary, 0.42 * a);
+            let fill = with_alpha(theme.text_primary, 0.10 * a);
+            let fill_br = session.create_solid_brush(fill)?;
+            let ink_br = session.create_solid_brush(ink)?;
+            session.fill_rounded_rect(&RoundedRect::uniform(tab, 2.5), &fill_br);
+            session.fill_rounded_rect(&RoundedRect::uniform(body, 4.5), &fill_br);
+            session.draw_rounded_rect(&RoundedRect::uniform(body, 4.5), &ink_br, 1.35);
+        } else {
+            let cols: usize = if count <= 4 { 2 } else { 3 };
+            let pad = if cols == 2 { 11.0 } else { 10.0 };
+            let gap = if cols == 2 { 6.0 } else { 4.0 };
+            let grid_side = ((side - pad * 2.0).max(24.0)) * morph_scale;
+            let cell = ((grid_side - gap * (cols - 1) as f32) / cols as f32).max(8.0);
+            let ox = cx - grid_side * 0.5;
+            let oy = cy - grid_side * 0.5;
+            let slot_bg = session.create_solid_brush(ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.14 * a,
+            })?;
+            let folder_tint = session.create_solid_brush(ColorF {
+                r: 0.96,
+                g: 0.78,
+                b: 0.34,
+                a: 0.75 * a,
+            })?;
+            let inset = if cols == 2 { 1.0 } else { 0.5 };
+            let ph_radius = if cols == 2 { 6.0 } else { 4.0 };
+            for (idx, ic) in tile.icons.iter().take(9).enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let x = ox + col as f32 * (cell + gap);
+                let y = oy + row as f32 * (cell + gap);
+                let dst = Rect::from_xywh(
+                    x + inset,
+                    y + inset,
+                    (cell - inset * 2.0).max(4.0),
+                    (cell - inset * 2.0).max(4.0),
+                );
+                if let Some(img) = ic.image
+                    && let Ok(bmp) = bitmaps.get_or_upload(session, ic.key, img)
+                {
+                    session.draw_bitmap(&bmp, &dst, a);
+                } else {
+                    let br = if ic.is_folder { &folder_tint } else { &slot_bg };
+                    session.fill_rounded_rect(&RoundedRect::uniform(dst, ph_radius), br);
+                }
+            }
+        }
+
+        // Option 2B: minimalist pure icon tile at rest; sleek frosted micro-pill reveals the
+        // fence title cleanly on hover.
+        let caption = truncate_tile_title(tile.title, 10);
+        if hover > 0.01 && !caption.is_empty() {
+            let pill_h = 20.0;
+            let pill_r = Rect::from_xywh(
+                5.0,
+                (height - pill_h - 5.0).max(4.0),
+                (width - 10.0).max(20.0),
+                pill_h,
+            );
+            let pill_bg = session.create_solid_brush(ColorF {
+                r: 0.05,
+                g: 0.07,
+                b: 0.11,
+                a: 0.78 * hover * a,
+            })?;
+            let pill_rim = session.create_solid_brush(ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.28 * hover * a,
+            })?;
+            let pill_ink = session.create_solid_brush(ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.96 * hover * a,
+            })?;
+            let rr = RoundedRect::uniform(pill_r, pill_h * 0.5);
+            session.fill_rounded_rect(&rr, &pill_bg);
+            session.draw_rounded_rect(&rr, &pill_rim, 0.85);
+            let text_r = Rect::from_xywh(
+                pill_r.left + 4.0,
+                pill_r.top,
+                (pill_r.width() - 8.0).max(8.0),
+                pill_r.height(),
+            );
+            session.draw_text(&caption, &self.badge_format, &text_r, &pill_ink);
+        }
+
+        Ok(())
     }
 
     /// The strip of a docked fence over its plate: the name from top to bottom, cut with an

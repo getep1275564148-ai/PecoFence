@@ -86,6 +86,12 @@ pub(super) enum FileOpThen {
     },
     /// 清空回收站: the bin is asked again for its icon.
     EmptyBin,
+    /// Soft Recycle Bin direct delete (permanent or into Windows' System Recycle Bin) on a worker
+    /// thread so Windows' native confirmation dialog never blocks the UI thread.
+    SoftBinDelete {
+        ids: Vec<uuid::Uuid>,
+        permanent: bool,
+    },
     /// Ctrl+Z of items made from a fence (`UndoStep::Created`): they went to the Recycle Bin.
     UndoCreated,
 }
@@ -266,7 +272,7 @@ impl App {
         self.run_fileop(Some(owner), FileOpThen::EmptyBin, shell::empty_recycle_bin);
     }
 
-    fn run_fileop(
+    pub(super) fn run_fileop(
         &mut self,
         owner: Option<HWND>,
         then: FileOpThen,
@@ -491,7 +497,9 @@ impl App {
                         self.note_delete_for_undo(paths);
                     }
                 }
-                FileOpThen::EmptyBin | FileOpThen::UndoCreated => {}
+                FileOpThen::EmptyBin
+                | FileOpThen::UndoCreated
+                | FileOpThen::SoftBinDelete { .. } => {}
             }
         }
         match then {
@@ -727,6 +735,9 @@ impl App {
                 }
                 shell::recycle_bin_changed_by_us();
                 window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
+            }
+            FileOpThen::SoftBinDelete { ids, permanent } => {
+                self.finish_soft_bin_delete(&ids, permanent, &result);
             }
             FileOpThen::Rename { .. } => match &result {
                 Ok(true) => tracing::info!("item renamed through the shell"),

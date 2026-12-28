@@ -470,10 +470,39 @@ impl App {
         count
     }
 
+    fn soft_bin_dialog_owner(&self) -> Option<HWND> {
+        self.state
+            .fences()
+            .iter()
+            .find(|f| f.tool == Some(FenceTool::SoftBin))
+            .and_then(|f| self.fences.get(&self.state.host_of(f.id)))
+            .filter(|w| w.is_visible())
+            .map(|w| w.hwnd())
+    }
+
+    /// Permanently deletes selected (or all, when `ids` is empty) soft-bin items directly via
+    /// Windows' native `IFileOperation` confirmation dialog, bypassing the System Recycle Bin.
+    pub(super) fn soft_bin_permanent_delete(&mut self, ids: Vec<uuid::Uuid>) {
+        self.start_soft_bin_shell_delete(ids, true);
+    }
+
     /// Moves all items currently in the soft recycle bin directly into Windows' System Recycle
-    /// Bin via `IFileOperation` (Option A: reversible in System Recycle Bin, zero extra backup step).
+    /// Bin via `IFileOperation` on a worker thread.
     pub(super) fn soft_bin_empty_to_system_recycle(&mut self) {
-        let entries = self.soft_bin.entries().to_vec();
+        self.start_soft_bin_shell_delete(Vec::new(), false);
+    }
+
+    fn start_soft_bin_shell_delete(&mut self, selected: Vec<uuid::Uuid>, permanent: bool) {
+        let filter: Option<HashSet<uuid::Uuid>> = (!selected.is_empty()).then(|| {
+            selected.into_iter().collect()
+        });
+        let entries: Vec<_> = self
+            .soft_bin
+            .entries()
+            .iter()
+            .filter(|e| filter.as_ref().is_none_or(|set| set.contains(&e.id)))
+            .cloned()
+            .collect();
         if entries.is_empty() {
             return;
         }
@@ -483,22 +512,46 @@ impl App {
             .filter(|e| e.stored_path.exists())
             .map(|e| e.stored_path.clone())
             .collect();
-        if !paths.is_empty() {
-            let recycled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            match pecofence_platform::shell::delete_items(&paths, None, false, &recycled) {
-                Ok(_) => {
-                    pecofence_platform::shell::recycle_bin_took_items();
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "soft bin empty to system recycle bin failed");
-                }
+        if paths.is_empty() {
+            let removed = self.soft_bin.remove_recycled_entries(&ids);
+            self.refresh_soft_bin_views();
+            if removed > 0 {
+                self.toast(format!("已清理失效条目（{} 项）", removed));
             }
+            return;
         }
-        let removed = self.soft_bin.remove_recycled_entries(&ids);
+        let owner = self.soft_bin_dialog_owner();
+        let then = super::fileops::FileOpThen::SoftBinDelete { ids, permanent };
+        self.run_fileop(owner, then, move |owner| {
+            let recycled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            pecofence_platform::shell::delete_items(&paths, owner, permanent, &recycled)
+        });
+    }
+
+    pub(super) fn finish_soft_bin_delete(
+        &mut self,
+        ids: &[uuid::Uuid],
+        permanent: bool,
+        result: &std::result::Result<bool, String>,
+    ) {
+        if let Err(e) = result {
+            tracing::warn!(error = %e, permanent, "soft bin shell delete failed");
+            self.toast(format!("删除失败：{e}"));
+        }
+        let removed = self.soft_bin.remove_recycled_entries(ids);
         self.refresh_soft_bin_views();
         if removed > 0 {
-            tracing::info!(count = removed, "soft bin emptied to Windows system recycle bin");
-            self.toast(format!("已移至系统回收站（{} 项）", removed));
+            if permanent {
+                tracing::info!(count = removed, "soft bin items permanently deleted");
+                self.toast(format!("已彻底删除（{} 项）", removed));
+            } else {
+                pecofence_platform::shell::recycle_bin_took_items();
+                tracing::info!(
+                    count = removed,
+                    "soft bin emptied to Windows system recycle bin"
+                );
+                self.toast(format!("已移至系统回收站（{} 项）", removed));
+            }
         }
     }
 

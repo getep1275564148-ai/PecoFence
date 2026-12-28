@@ -667,21 +667,23 @@ fn handle_msg(
             menu.item(1, "打开 / 收起软回收站", false, false);
             menu.item(2, "自定义回收站外观…", false, false);
             menu.separator();
-            let recycle_lbl = if count > 0 {
-                format!("移至系统回收站（{count} 项）")
+            let perm_lbl = if count > 0 {
+                format!("彻底清空软回收站（{count} 项）…")
             } else {
-                "移至系统回收站".to_string()
+                "彻底清空软回收站…".to_string()
             };
-            menu.item(3, &recycle_lbl, false, count == 0);
-            menu.item(4, "归档至本地备份（零删除）", false, count == 0);
-            menu.item(5, "打开备份文件夹", false, false);
+            menu.item(3, &perm_lbl, false, count == 0);
+            menu.item(4, "移至系统回收站", false, count == 0);
+            menu.item(5, "归档至本地备份（零删除）", false, count == 0);
+            menu.item(6, "打开备份文件夹", false, false);
             menu.windows_11_look();
             match menu.show_context(hwnd, pt.x, pt.y) {
                 1 => queue.push(Command::ToggleMasterSoftBin { anchor: r }),
                 2 => queue.push(Command::OpenSoftBinAppearance),
-                3 if count > 0 => queue.push(Command::SoftBinEmptyToSystemRecycle),
-                4 if count > 0 => queue.push(Command::SoftBinEmptyToBackup),
-                5 => queue.push(Command::SoftBinOpenBackups),
+                3 if count > 0 => queue.push(Command::SoftBinPermanentDelete { ids: Vec::new() }),
+                4 if count > 0 => queue.push(Command::SoftBinEmptyToSystemRecycle),
+                5 if count > 0 => queue.push(Command::SoftBinEmptyToBackup),
+                6 => queue.push(Command::SoftBinOpenBackups),
                 _ => {}
             }
             Some(0)

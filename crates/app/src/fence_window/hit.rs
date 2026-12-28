@@ -489,7 +489,9 @@ impl FenceViewState {
     /// 筛选 takes there)? Its caption and its controls (tabs, the chevron box) are one row for
     /// the hover.
     pub(super) fn title_row_at(&self, x_px: i32, y_px: i32) -> bool {
-        if self.tabs_on_rail() {
+        if self.tile_rolled_active() {
+            x_px >= 0 && y_px >= 0
+        } else if self.tabs_on_rail() {
             x_px >= 0 && (x_px < self.content_x || (0..self.content_y).contains(&y_px))
         } else {
             // The row's own y: it can stand at the bottom (`title_below`).

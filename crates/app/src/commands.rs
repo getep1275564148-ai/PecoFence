@@ -792,6 +792,11 @@ pub enum Command {
         ids: Vec<uuid::Uuid>,
         target_hwnd: Option<HWND>,
     },
+    /// Permanently delete selected (or all, when `ids` is empty) soft-bin items via Windows'
+    /// native `IFileOperation` confirmation dialog, bypassing the System Recycle Bin.
+    SoftBinPermanentDelete {
+        ids: Vec<uuid::Uuid>,
+    },
     /// Move all items currently in the soft recycle bin directly to Windows' System Recycle Bin.
     SoftBinEmptyToSystemRecycle,
     /// Move all items currently in the soft recycle bin into a timestamped backup directory.

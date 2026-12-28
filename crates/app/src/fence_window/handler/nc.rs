@@ -149,6 +149,10 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     if v.strip_shows() {
         return msg::HTCAPTION;
     }
+    // Collapsed 84×84 mini-icon tile: entire surface moves on drag and expands on click.
+    if v.tile_rolled_active() {
+        return msg::HTCAPTION;
+    }
     // Tab headers and the title bar's buttons take clicks (switch / drag out,
     // up, roll); the rest of the title row moves the window, and so does the
     // free part of a left tab column. A fence collapsed to its column has no
@@ -284,7 +288,9 @@ pub(super) fn on_ncmousemove(
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || v.row_holds_y(msg::hi_i16(lparam) - top));
+            && (v.tabs_on_rail()
+                || v.tile_rolled_active()
+                || v.row_holds_y(msg::hi_i16(lparam) - top));
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
@@ -321,7 +327,8 @@ pub(super) fn on_ncmousemove(
             // caption does. A rolled-up fence that the resting pointer is about to expand
             // shows none: the tip would come up over the icons as they appear.
             let expands = v.rolled_up && !v.behavior.click_to_expand.get();
-            (is_title && !expands && v.lone_title_cut()).then_some(TipTarget::Title)
+            (is_title && !expands && (v.tile_rolled_active() || v.lone_title_cut()))
+                .then_some(TipTarget::Title)
         };
         v.update_tip_target(tip, pt.x, pt.y);
         if item && !v.rolled_up {
@@ -497,11 +504,11 @@ pub(super) fn on_nclbuttondown(
                         merge_target: 0,
                         merge_at: (i32::MIN, i32::MIN),
                         moved_once: false,
-                        // 「单击标题时展开」: a click without a drag expands a rolled fence and
-                        // rolls an open one up again.
+                        // 「单击标题时展开」 (and collapsed 84×84 mini-icon tiles): a click
+                        // without a drag expands a rolled fence and rolls an open one up again.
                         origin: WindowDragOrigin::Caption {
                             rect,
-                            click_expand: behavior.click_to_expand.get(),
+                            click_expand: behavior.click_to_expand.get() || v.tile_rolled_active(),
                         },
                         group: group_members(behavior, hwnd),
                         press: start,
@@ -528,7 +535,11 @@ pub(super) fn on_nclbuttondown(
     // A title or edge press takes the keyboard like a content click (and the Glass drag above):
     // Ctrl+Z after a move or resize, Delete and F2 reach this fence, not the window in front.
     focus_session(view, hwnd);
-    if wparam as isize == msg::HTCAPTION && behavior.click_to_expand.get() {
+    let tile_click = view
+        .borrow()
+        .as_ref()
+        .is_some_and(|v| v.tile_rolled_active());
+    if wparam as isize == msg::HTCAPTION && (behavior.click_to_expand.get() || tile_click) {
         // Swallow the press: a release without a drag expands a rolled fence and rolls an open
         // one up again; a drag hands over to SC_MOVE. The mouse is captured, so a first move
         // that already leaves the title row still arrives (WM_MOUSEMOVE, WM_LBUTTONUP).

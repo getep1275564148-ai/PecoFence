@@ -1065,6 +1065,10 @@ pub struct RollUpSettings {
     /// count and chevron), and opens to its own width again (GitHub #242).
     #[serde(default)]
     pub compact_rolled: bool,
+    /// Rolled normal fences collapse into an 84×84 DIP Liquid Glass mini-icon tile (2×2 or 3×3
+    /// icon preview, title revealed on hover) instead of a horizontal title bar.
+    #[serde(default = "default_true")]
+    pub tile_rolled: bool,
 }
 
 impl Default for RollUpSettings {
@@ -1086,6 +1090,7 @@ impl Default for RollUpSettings {
             switch_tab_on_hover: true,
             hide_count_and_chevron: false,
             compact_rolled: false,
+            tile_rolled: true,
         }
     }
 }

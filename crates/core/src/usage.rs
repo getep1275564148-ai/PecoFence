@@ -254,6 +254,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "rollUp.switchTabOnHover",
     "rollUp.hideCountAndChevron",
     "rollUp.compactRolled",
+    "rollUp.tileRolled",
     "zoom.enabled",
     "showDesktop",
     "hideRealIcons",

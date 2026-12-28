@@ -261,6 +261,8 @@ pub struct Behavior {
     pub hide_count_and_chevron: std::cell::Cell<bool>,
     /// A rolled fence only as wide as its title row needs (`rollUp.compactRolled`).
     pub compact_rolled: std::cell::Cell<bool>,
+    /// Rolled normal fences collapse into an 84×84 DIP Liquid Glass mini-icon tile (`rollUp.tileRolled`).
+    pub tile_rolled: std::cell::Cell<bool>,
     /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch; `u32::MAX` (`WHEEL_PAGESCROLL`) = one
     /// viewport, 0 = the wheel does not scroll. Refreshed on WM_SETTINGCHANGE.
     pub wheel_lines: std::cell::Cell<u32>,

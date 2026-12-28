@@ -3035,7 +3035,8 @@ impl FenceWindow {
                 let cw = v.compact_w_px();
                 let cleft = left_for_width(v.compact_align, &r, cw);
                 let leaves_pointer = pt.x < cleft || pt.x >= cleft + cw;
-                v.compact_hold = v.peek_blocked && on_row && v.compacts() && leaves_pointer;
+                v.compact_hold =
+                    !v.tile_rolls() && v.peek_blocked && on_row && v.compacts() && leaves_pointer;
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
@@ -4677,8 +4678,12 @@ impl FenceWindow {
             let leaving = v.leaving.len();
             v.leaving.retain(|l| !replaced.contains(&l.icon_key));
             any |= v.leaving.len() != leaving;
-            if any && !(v.rolled_up && v.roll_anim.is_none()) {
-                let _ = v.redraw_content();
+            if any {
+                if !(v.rolled_up && v.roll_anim.is_none()) {
+                    let _ = v.redraw_content();
+                } else if v.tile_rolled_active() {
+                    let _ = v.redraw_chrome_only();
+                }
             }
         });
     }
@@ -4686,9 +4691,12 @@ impl FenceWindow {
     /// Redraws only if icons are still missing (used after the icon worker delivers results).
     pub fn redraw_if_pending_icons(&self) {
         self.with_view(|v| {
-            // Icons live on the content surface only, hidden while rolled up (as in `redraw`).
+            // Icons live on the content surface while open, and on the chrome surface while
+            // collapsed into an 84×84 mini-icon tile.
             if v.has_pending_icons() && !(v.rolled_up && v.roll_anim.is_none()) {
                 let _ = v.redraw_content();
+            } else if v.tile_rolled_active() && v.has_pending_tile_icons() {
+                let _ = v.redraw_chrome_only();
             }
         });
     }

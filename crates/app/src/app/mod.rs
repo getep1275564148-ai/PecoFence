@@ -2961,6 +2961,7 @@ impl App {
                     state.config.settings.roll_up.hide_count_and_chevron,
                 ),
                 compact_rolled: std::cell::Cell::new(state.config.settings.roll_up.compact_rolled),
+                tile_rolled: std::cell::Cell::new(state.config.settings.roll_up.tile_rolled),
                 wheel_lines: std::cell::Cell::new(sysparams::wheel_scroll_lines()),
                 drag_beside: std::cell::RefCell::new(None),
                 single_click: std::cell::Cell::new(
@@ -5198,6 +5199,7 @@ impl App {
             Command::SoftBinRestoreTo { ids, target_hwnd } => {
                 self.soft_bin_restore_to(&ids, target_hwnd);
             }
+            Command::SoftBinPermanentDelete { ids } => self.soft_bin_permanent_delete(ids),
             Command::SoftBinEmptyToSystemRecycle => self.soft_bin_empty_to_system_recycle(),
             Command::SoftBinEmptyToBackup => self.soft_bin_empty_to_backup(),
             Command::SoftBinOpenBackups => self.soft_bin_open_backups(),

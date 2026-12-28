@@ -942,8 +942,8 @@ impl FenceViewState {
         }
     }
 
-    /// Window height (device px) of a rolled fence: its title row, its strip (docked), or (tabs
-    /// on the left) the column collapsed to fit every tab, at most the expanded height.
+    /// Window height (device px) of a rolled fence: its 84×84 mini-icon tile, its title row,
+    /// its strip (docked), or (tabs on the left) the column collapsed to fit every tab.
     pub(super) fn rolled_h_px(&self) -> i32 {
         if self.dock.is_some() {
             self.strip_px().1
@@ -951,9 +951,30 @@ impl FenceViewState {
             self.rail_rows_height_px(RAIL_COLLAPSED_BOTTOM)
                 .min(self.expanded_h_px)
                 .max(self.title_h_px())
+        } else if self.tile_rolls() {
+            self.rolled_tile_px()
         } else {
             self.title_h_px()
         }
+    }
+
+    /// Size (device px) of a normal fence collapsed into an 84×84 DIP Liquid Glass mini-icon tile.
+    pub(super) fn rolled_tile_px(&self) -> i32 {
+        (84.0 * self.scale()).round() as i32
+    }
+
+    /// Whether this fence collapses into an 84×84 DIP mini-icon tile (`rollUp.tileRolled`).
+    pub(super) fn tile_rolls(&self) -> bool {
+        self.behavior.tile_rolled.get()
+            && !self.tabs_on_rail()
+            && self.dock.is_none()
+            && !self.shows_tool()
+            && !self.bare()
+    }
+
+    /// Whether this fence is currently resting collapsed as an 84×84 mini-icon tile.
+    pub(super) fn tile_rolled_active(&self) -> bool {
+        self.tile_rolls() && self.rolled_up && self.roll_anim.is_none()
     }
 
     /// Room above the first and under the last row of the left tab column (DIPs): the free
@@ -1011,13 +1032,15 @@ impl FenceViewState {
         )
     }
 
-    /// Window width (device px) of a rolled fence: its expanded width, the left column's, or
-    /// with `rollUp.compactRolled` the width its title row needs.
+    /// Window width (device px) of a rolled fence: its expanded width, the left column's, its
+    /// 84×84 mini-icon tile, or with `rollUp.compactRolled` the width its title row needs.
     pub(super) fn rolled_w_px(&self) -> i32 {
         if self.dock.is_some() {
             self.strip_px().0
         } else if self.tabs_on_rail() {
             self.rail_px()
+        } else if self.tile_rolls() {
+            self.rolled_tile_px()
         } else if self.compacts() {
             self.compact_w_px()
         } else {
@@ -1025,16 +1048,16 @@ impl FenceViewState {
         }
     }
 
-    /// The window is narrower than the fence it opens to: collapsed to its left tab column, or
-    /// rolled to the width of its title row.
+    /// The window is narrower than the fence it opens to: collapsed to its left tab column,
+    /// collapsed to an 84×84 mini-icon tile, or rolled to the width of its title row.
     pub(super) fn narrowed(&self) -> bool {
         self.column_collapsed || self.compact_collapsed || self.strip_shows()
     }
 
-    /// `rollUp.compactRolled` applies: rolled up, the title row (no left tab column) is only as
-    /// wide as it needs (GitHub #242).
+    /// `rollUp.compactRolled` or `rollUp.tileRolled` applies: rolled up, the fence narrows to
+    /// its compact title width or its 84×84 mini-icon tile.
     pub(super) fn compacts(&self) -> bool {
-        self.behavior.compact_rolled.get()
+        (self.tile_rolls() || self.behavior.compact_rolled.get())
             && !self.tabs_on_rail()
             && self.dock.is_none()
             && !self.compact_hold
@@ -1045,6 +1068,9 @@ impl FenceViewState {
     /// (`strip_end_with_handle`), then the item count, the lock glyph and the chevron where they
     /// show; never wider than the fence opens to.
     pub(super) fn compact_w_px(&self) -> i32 {
+        if self.tile_rolls() {
+            return self.rolled_tile_px();
+        }
         let hide = self.behavior.hide_count_and_chevron.get();
         let count = if hide || !self.shows_rolled_count() {
             0.0

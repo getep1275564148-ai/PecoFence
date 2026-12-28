@@ -424,7 +424,6 @@ pub(super) fn on_lbuttondown(
                 },
             );
             let mut cmd_to_push: Option<Command> = None;
-            let mut arm_empty_timer = false;
             let mut started_row_press = false;
             if let Some(sb) = v.soft_bin.as_mut() {
                 use pecofence_render::soft_bin_ui::SoftBinHit;
@@ -446,9 +445,14 @@ pub(super) fn on_lbuttondown(
                         }
                     }
                     SoftBinHit::EmptyBtn => {
-                        if !sb.rows.is_empty() && sb.destroy_started.is_none() {
-                            sb.destroy_started = Some(Instant::now());
-                            arm_empty_timer = true;
+                        if !sb.rows.is_empty() {
+                            let ids: Vec<uuid::Uuid> = sb
+                                .rows
+                                .iter()
+                                .filter(|r| r.selected)
+                                .map(|r| r.id)
+                                .collect();
+                            cmd_to_push = Some(Command::SoftBinPermanentDelete { ids });
                         }
                     }
                     SoftBinHit::None => {}
@@ -464,9 +468,6 @@ pub(super) fn on_lbuttondown(
             drop(guard);
             if started_row_press {
                 window::set_capture(hwnd);
-            }
-            if arm_empty_timer {
-                window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
             }
             if let Some(cmd) = cmd_to_push {
                 queue.push(cmd);
@@ -1468,9 +1469,15 @@ pub(super) fn on_rbuttonup(
         menu.item(2, "全选", false, !has_items);
         menu.item(3, "取消全选", false, selected_ids.is_empty());
         menu.separator();
-        menu.item(4, "移至系统回收站", false, !has_items);
-        menu.item(5, "归档至本地备份（零删除）", false, !has_items);
-        menu.item(6, "打开备份文件夹", false, false);
+        let perm_label = if selected_ids.is_empty() {
+            "彻底清空软回收站…".to_string()
+        } else {
+            format!("彻底删除选中项 ({})…", selected_ids.len())
+        };
+        menu.item(4, &perm_label, false, !has_items);
+        menu.item(5, "移至系统回收站", false, !has_items);
+        menu.item(6, "归档至本地备份（零删除）", false, !has_items);
+        menu.item(7, "打开备份文件夹", false, false);
         menu.windows_11_look();
         let chosen = menu.show_context(hwnd, pt.x, pt.y);
         match chosen {
@@ -1499,25 +1506,10 @@ pub(super) fn on_rbuttonup(
                     let _ = v.redraw_soft_bin();
                 }
             }
-            4 if has_items => {
-                let mut arm = false;
-                if let Ok(mut g) = view.try_borrow_mut()
-                    && let Some(v) = g.as_mut()
-                {
-                    if let Some(sb) = v.soft_bin.as_mut()
-                        && sb.destroy_started.is_none()
-                    {
-                        sb.destroy_started = Some(Instant::now());
-                        arm = true;
-                    }
-                    let _ = v.redraw_soft_bin();
-                }
-                if arm {
-                    window::set_timer(hwnd, TIMER_SOFT_BIN_EMPTY, 16);
-                }
-            }
-            5 if has_items => queue.push(Command::SoftBinEmptyToBackup),
-            6 => queue.push(Command::SoftBinOpenBackups),
+            4 if has_items => queue.push(Command::SoftBinPermanentDelete { ids: selected_ids }),
+            5 if has_items => queue.push(Command::SoftBinEmptyToSystemRecycle),
+            6 if has_items => queue.push(Command::SoftBinEmptyToBackup),
+            7 => queue.push(Command::SoftBinOpenBackups),
             _ => {}
         }
         return Some(0);

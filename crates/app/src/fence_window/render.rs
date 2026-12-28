@@ -1399,6 +1399,30 @@ impl FenceViewState {
         // narrowed fence kept the last frame's scroll and a fade at its right end.
         let rects = self.tab_rects();
         let state = self.title_state(now);
+        // A roll set / cancelled without the animation (reduced motion, retire, external
+        // geometry) leaves the progress tween behind: rest it at the settled state.
+        if self.roll_anim.is_none()
+            && (self.roll_t.target() - self.rolled_up as u8 as f32).abs() > f32::EPSILON
+        {
+            self.roll_t = Tween::at(self.rolled_up as u8 as f32, now);
+        }
+        let roll_t = self.roll_t.value_at(now);
+        let tile_phase = if self.tile_rolls() && (self.rolled_up || self.roll_anim.is_some()) {
+            if self.rolled_up && self.roll_anim.is_none() {
+                1.0
+            } else {
+                roll_t
+            }
+        } else {
+            0.0
+        };
+        let tile_preview = if tile_phase >= 0.45 {
+            let t = ((tile_phase - 0.45) / 0.55).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            Some((self.prepare_tile_icons(), smooth))
+        } else {
+            None
+        };
         // DIP size the crop covers (larger than the surface mid size animation).
         let (crop_w, crop_h) = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
             (w as f32 / self.scale(), h as f32 / self.scale())
@@ -1444,14 +1468,6 @@ impl FenceViewState {
         // With more than one tab there is no caption: the strip shows each fence's name.
         let title = self.rolled_caption().unwrap_or_else(|| self.title.clone());
         let rolled = self.roll_target();
-        // A roll set / cancelled without the animation (reduced motion, retire, external
-        // geometry) leaves the progress tween behind: rest it at the settled state.
-        if self.roll_anim.is_none()
-            && (self.roll_t.target() - self.rolled_up as u8 as f32).abs() > f32::EPSILON
-        {
-            self.roll_t = Tween::at(self.rolled_up as u8 as f32, now);
-        }
-        let roll_t = self.roll_t.value_at(now);
         // The count is drawn while it fades out after expanding, not only while rolled.
         // A note (便签) has no items to count.
         // A smart fence shows its count after the name, rolled or not: no second one. A
@@ -1571,6 +1587,35 @@ impl FenceViewState {
             title
         };
         let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
+            if let Some((ref tile_items, tile_alpha)) = tile_preview {
+                let mini_icons: Vec<pecofence_render::fence_chrome::MiniTileIcon<'_>> = tile_items
+                    .iter()
+                    .map(|(k, img, is_folder)| pecofence_render::fence_chrome::MiniTileIcon {
+                        key: k.as_str(),
+                        image: img.as_deref(),
+                        is_folder: *is_folder,
+                    })
+                    .collect();
+                chrome.draw_tile(
+                    session,
+                    &mut bitmaps.borrow_mut(),
+                    &theme,
+                    scale,
+                    wd,
+                    hd,
+                    backdrop,
+                    opacity,
+                    state,
+                    style,
+                    pecofence_render::fence_chrome::MiniTileDraw {
+                        icons: &mini_icons,
+                        alpha: tile_alpha,
+                        hover: state.hover,
+                        title: &title,
+                    },
+                )?;
+                return Ok(());
+            }
             chrome.draw(
                 session,
                 &mut bitmaps.borrow_mut(),
@@ -1630,6 +1675,42 @@ impl FenceViewState {
             self.frames.request();
         }
         Ok(())
+    }
+
+    /// Whether any of the first 9 items shown in a collapsed 84×84 mini-icon tile still waits
+    /// for its icon from the background worker.
+    pub(super) fn has_pending_tile_icons(&self) -> bool {
+        self.items
+            .iter()
+            .take(9)
+            .any(|item| item.icon.is_none() && !item.icon_failed)
+    }
+
+    /// Lazily resolves icons for up to 9 items displayed inside a collapsed 84×84 mini-icon tile.
+    fn prepare_tile_icons(&mut self) -> Vec<(String, Option<Rc<Image>>, bool)> {
+        let icon_px = ((32.0 * self.scale()).round() as u32).max(24);
+        let dpi = self.dpi;
+        let mut icons = self.icons.borrow_mut();
+        let mut out = Vec::with_capacity(self.items.len().min(9));
+        for item in self.items.iter_mut().take(9) {
+            if item.icon.is_none() && !item.icon_failed {
+                match icons.get(&item.icon_key, &item.path, icon_px, dpi, item.icon_only) {
+                    Lookup::Ready(Some(img)) => {
+                        item.icon = Some(img);
+                        item.icon_px = icon_px;
+                    }
+                    Lookup::Ready(None) => {
+                        item.icon_failed = true;
+                    }
+                    Lookup::Pending => {
+                        item.icon_waited = true;
+                    }
+                }
+            }
+            let key = format!("tile:{}:{}", item.id, item.icon_px);
+            out.push((key, item.icon.clone(), item.is_folder));
+        }
+        out
     }
 
     /// Re-crops the wallpaper under the window when its rect changed. While the height

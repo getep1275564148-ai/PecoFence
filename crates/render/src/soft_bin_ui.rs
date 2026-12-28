@@ -896,8 +896,13 @@ impl SoftBinPanel {
         } else {
             with_alpha(theme.text_secondary, 0.55)
         };
+        let empty_text = if data.selected_count > 0 {
+            format!("彻底删除 ({})", data.selected_count)
+        } else {
+            "彻底清空".to_string()
+        };
         s.draw_text(
-            "移至系统回收站",
+            &empty_text,
             &self.btn_fmt,
             &empty_r,
             &s.create_solid_brush(empty_ink)?,

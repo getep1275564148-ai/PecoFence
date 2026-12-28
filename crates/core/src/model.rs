@@ -439,9 +439,6 @@ impl LiveWallpaperSettings {
     }
 }
 
-/// 小工具: one switch for note, clock and script fences (on by default), and the other tool
-/// settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 /// Which screen edge the built-in Liquid Glass Dock plugin sits on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -458,6 +455,9 @@ fn default_dock_icon_size() -> u16 {
     48
 }
 
+/// 小工具: one switch for note, clock and script fences (on by default), and the other tool
+/// settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSettings {

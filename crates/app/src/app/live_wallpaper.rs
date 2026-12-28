@@ -1152,6 +1152,9 @@ impl App {
         if let Some(tile) = &self.soft_bin_tile {
             tile.set_live_frames(frames.clone());
         }
+        if let Some(dock) = &self.dock_bar {
+            dock.set_live_frames(frames.clone());
+        }
     }
 
     /// A session for `hwnd` could not start, or gave no first frame: the next try waits, each

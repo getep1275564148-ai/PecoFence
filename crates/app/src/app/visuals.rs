@@ -1687,6 +1687,9 @@ impl App {
         if let Some(tile) = &self.soft_bin_tile {
             tile.set_backdrops(backdrops.clone());
         }
+        if let Some(dock) = &self.dock_bar {
+            dock.set_backdrops(backdrops.clone());
+        }
         // How long ago each change signal came: none before a refresh the poll found means the
         // signals did not reach this process.
         let [setting_change, desktop_key, desktops_key, themes_folder] =
@@ -2190,6 +2193,10 @@ impl App {
         // The card that offers Fluent leaves at once when the user chose Fluent elsewhere.
         self.retire_live_wallpaper_card();
         self.sync_soft_bin_appearance();
+        if let Some(dock) = &self.dock_bar {
+            dock.set_look(self.compute_soft_bin_look());
+            dock.set_backdrops(backdrops.clone());
+        }
     }
 
     /// Global icon tint / shortcut arrows changed: flush the caches and let icons reload

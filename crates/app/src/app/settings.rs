@@ -2080,6 +2080,7 @@ impl App {
             self.refresh_tool_views();
             self.run_due_scripts();
             self.sync_always_on_clock();
+            self.sync_dock_bar();
         }
         if per_desktop_changed {
             // New fences follow the current desktop from now on: it is followed while on.

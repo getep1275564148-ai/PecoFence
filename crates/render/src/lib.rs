@@ -21,6 +21,7 @@ pub mod backdrop;
 pub mod bitmaps;
 pub mod control_look;
 pub mod custom_theme;
+pub mod dock_ui;
 pub mod fence_chrome;
 pub mod fence_icons;
 #[allow(

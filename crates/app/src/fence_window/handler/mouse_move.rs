@@ -98,6 +98,7 @@ pub(super) fn on_mousemove(
                                 on_desktop
                                     || class == "PecoFence.Fence"
                                     || class == crate::soft_bin_tile::SOFT_BIN_TILE_CLASS
+                                    || class == crate::dock_bar::DOCK_BAR_CLASS
                             })
                         };
                         let _ = dragdrop::do_drag_drop(
@@ -110,6 +111,7 @@ pub(super) fn on_mousemove(
                         if let Some((target_root, class, on_desktop)) = released.borrow_mut().take()
                             && target_root != hwnd
                             && class != crate::soft_bin_tile::SOFT_BIN_TILE_CLASS
+                            && class != crate::dock_bar::DOCK_BAR_CLASS
                             && (on_desktop || class == "PecoFence.Fence")
                         {
                             queue.push(Command::SoftBinRestoreTo {

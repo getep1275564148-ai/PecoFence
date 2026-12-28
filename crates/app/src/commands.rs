@@ -803,6 +803,14 @@ pub enum Command {
     AlwaysOnClockToggleDark,
     /// Disable the Always-On Clock overlay plugin from its context menu.
     AlwaysOnClockDisable,
+    /// Change the built-in Liquid Glass Dock bar edge from its context menu.
+    DockSetEdge(pecofence_core::model::DockEdge),
+    /// Toggle macOS parabolic hover magnification on the built-in Dock bar.
+    DockToggleMagnify,
+    /// Toggle whether the built-in Dock bar floats topmost above normal windows.
+    DockToggleTopmost,
+    /// Disable the built-in Liquid Glass Dock bar plugin from its context menu.
+    DockDisable,
     /// Open native Windows image picker to upload a custom icon for a fence/folder.
     PickFenceIcon {
         fence: FenceId,

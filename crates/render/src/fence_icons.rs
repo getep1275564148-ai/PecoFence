@@ -1,15 +1,21 @@
-//! Built-in vector preset icons and custom uploaded image renderer for fences/folders.
+//! Built-in minimalist line-art vector preset icons (Lucide Icons, ISC License, 24×24 grid)
+//! and custom uploaded image renderer for fences/folders.
 //!
-//! Used on both the collapsed 84×84 DIP Liquid Glass tile and the expanded title bar's
-//! leading icon slot so every fence can carry a crisp, scalable custom emblem.
+//! Designed specifically for Liquid Glass: pure crisp rounded-cap strokes with subtle glass
+//! engraving depth and zero opaque backing slabs, so the underlying wallpaper refraction and
+//! chromatic dispersion stay 100% visible through the 84×84 DIP collapsed tile.
 
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::theme::with_alpha;
-use windows_canvas::{ColorF, DrawingSession, Ellipse, Rect, RoundedRect, Vector2};
+use kurbo::{BezPath, PathEl};
+use windows_canvas::{
+    CapStyle, ColorF, DrawingSession, LineJoin, Path, PathBuilder, PathFigure, Rect,
+    StrokeStyleBuilder, Vector2,
+};
 use windows_core::Result;
 
-/// Available built-in vector preset icons `(id, Chinese display label)`.
+/// Available built-in line-art vector preset icons `(id, Chinese display label)`.
 pub const PRESET_ICONS: &[(&str, &str)] = &[
     ("folder", "文件夹"),
     ("docs", "文件文档"),
@@ -23,6 +29,61 @@ pub const PRESET_ICONS: &[(&str, &str)] = &[
     ("star", "常用收藏"),
 ];
 
+/// Lucide Icons (ISC License) 24×24 pure-stroke SVG path sequences for each built-in preset.
+pub fn preset_svg_paths(id: &str) -> &'static [&'static str] {
+    match id {
+        // Lucide `file-text`
+        "docs" => &[
+            "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z",
+            "M14 2v4a2 2 0 0 0 2 2h4",
+            "M10 9H8",
+            "M16 13H8",
+            "M16 17H8",
+        ],
+        // Lucide `gamepad-2`
+        "games" => &[
+            "M6 11h4",
+            "M8 9v4",
+            "M17 11h.01",
+            "M14 14h.01",
+            "M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258q-.01-.075-.017-.151A4 4 0 0 0 17.32 5Z",
+        ],
+        // Lucide `zap`
+        "booster" => &[
+            "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.9 6.02A1 1 0 0 0 13 9h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.9-6.02A1 1 0 0 0 11 15z",
+        ],
+        // Lucide `terminal`
+        "dev" => &["m4 17 6-6-6-6", "M12 19h8"],
+        // Lucide `clapperboard`
+        "media" => &[
+            "M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z",
+            "m6.2 5.3 3.1 8.6",
+            "m11.2 3.8 3.1 8.6",
+            "M2 12h20v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z",
+        ],
+        // Lucide `wrench`
+        "tools" => &[
+            "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+        ],
+        // Lucide `download`
+        "download" => &[
+            "M12 15V3",
+            "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+            "m7 10 5 5 5-5",
+        ],
+        // Lucide `cloud`
+        "cloud" => &["M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"],
+        // Lucide `star`
+        "star" => &[
+            "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.144a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.144a2.123 2.123 0 0 0-.611-1.878L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
+        ],
+        // Lucide `folder` (default)
+        _ => &[
+            "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        ],
+    }
+}
+
 /// A resolved custom icon ready to draw on a fence's 84×84 collapsed tile or title bar.
 #[derive(Clone, Copy)]
 pub enum CustomFenceIcon<'a> {
@@ -30,12 +91,14 @@ pub enum CustomFenceIcon<'a> {
     Image { key: &'a str, image: &'a Image },
 }
 
-/// Draws either a built-in vector preset icon or a user-uploaded image fitted cleanly inside `rect`.
+/// Draws either a built-in pure-stroke vector preset icon (tinted with `ink` to harmonize with
+/// the glass surface) or a user-uploaded image fitted cleanly inside `rect`.
 pub fn draw_custom_icon(
     session: &DrawingSession<'_>,
     bitmaps: &mut BitmapCache,
     icon: CustomFenceIcon<'_>,
     rect: Rect,
+    ink: ColorF,
     alpha: f32,
 ) -> Result<()> {
     let a = alpha.clamp(0.0, 1.0);
@@ -43,7 +106,7 @@ pub fn draw_custom_icon(
         return Ok(());
     }
     match icon {
-        CustomFenceIcon::Preset(id) => draw_preset_icon(session, id, rect, a),
+        CustomFenceIcon::Preset(id) => draw_preset_icon(session, id, rect, ink, a),
         CustomFenceIcon::Image { key, image } => {
             if let Ok(bmp) = bitmaps.get_or_upload(session, key, image) {
                 // Aspect-fit centered inside `rect` so rectangular logos never distort.
@@ -67,202 +130,131 @@ pub fn draw_custom_icon(
     }
 }
 
-/// Renders one of the 10 crisp Direct2D vector preset icons scaled smoothly to `rect`.
+/// Converts a `kurbo::BezPath` (in 24×24 SVG icon coordinates) into a scaled Direct2D `Path`.
+fn build_scaled_path(
+    session: &DrawingSession<'_>,
+    shape: &BezPath,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) -> Result<Path> {
+    enum Pen {
+        Up(PathBuilder),
+        Down(PathFigure),
+    }
+    let map = |p: kurbo::Point| Vector2::new(ox + p.x as f32 * scale, oy + p.y as f32 * scale);
+    let mut pen = Pen::Up(session.path_builder(true)?);
+    let mut at = kurbo::Point::ZERO;
+    for el in shape.elements() {
+        pen = match (pen, *el) {
+            (Pen::Up(path), PathEl::MoveTo(p)) => Pen::Down(path.begin(map(p))),
+            (Pen::Down(figure), PathEl::MoveTo(p)) => Pen::Down(figure.end_open().begin(map(p))),
+            (Pen::Down(figure), PathEl::LineTo(p)) => Pen::Down(figure.line_to(map(p))),
+            (Pen::Down(figure), PathEl::QuadTo(c, p)) => {
+                let (a, b) = (at + (c - at) * (2.0 / 3.0), p + (c - p) * (2.0 / 3.0));
+                Pen::Down(figure.bezier_to(map(a), map(b), map(p)))
+            }
+            (Pen::Down(figure), PathEl::CurveTo(a, b, p)) => {
+                Pen::Down(figure.bezier_to(map(a), map(b), map(p)))
+            }
+            (Pen::Down(figure), PathEl::ClosePath) => Pen::Up(figure.close()),
+            (up, _) => up,
+        };
+        at = el.end_point().unwrap_or(at);
+    }
+    match pen {
+        Pen::Up(path) => path.build(),
+        Pen::Down(figure) => figure.end_open().build(),
+    }
+}
+
+/// Renders one of the 10 crisp Lucide pure-line vector preset icons scaled smoothly to `rect`.
+/// Uses zero opaque fills so the Liquid Glass backdrop and specular rim remain fully visible.
 pub fn draw_preset_icon(
     session: &DrawingSession<'_>,
     id: &str,
     rect: Rect,
+    ink: ColorF,
     alpha: f32,
 ) -> Result<()> {
-    let x = rect.left;
-    let y = rect.top;
     let s = rect.width().min(rect.height()).max(8.0);
-    let ox = x + (rect.width() - s) * 0.5;
-    let oy = y + (rect.height() - s) * 0.5;
-    let pt = |nx: f32, ny: f32| Vector2::new(ox + nx * s, oy + ny * s);
-    let rc = |nx: f32, ny: f32, nw: f32, nh: f32| {
-        Rect::from_xywh(ox + nx * s, oy + ny * s, nw * s, nh * s)
-    };
-    let rgba = |r: u8, g: u8, b: u8, af: f32| {
-        with_alpha(
-            ColorF {
-                r: f32::from(r) / 255.0,
-                g: f32::from(g) / 255.0,
-                b: f32::from(b) / 255.0,
-                a: 1.0,
-            },
-            af * alpha,
-        )
-    };
-    let stroke_w = (s * 0.065).clamp(1.2, 3.0);
+    let ox = rect.left + (rect.width() - s) * 0.5;
+    let oy = rect.top + (rect.height() - s) * 0.5;
+    let k = s / 24.0;
+    // Slightly lighter proportional weight at large 42 DIP tile sizes for refined Liquid Glass feel,
+    // staying crisp (>=1.3 DIP) at 18 DIP title-bar sizes.
+    let stroke_w = (k * 1.62).clamp(1.30, 2.75);
 
-    match id {
-        "docs" => {
-            // Crisp sky-blue document sheet with subtle folded corner & text lines.
-            let back = session.create_solid_brush(rgba(56, 139, 253, 0.94))?;
-            let top = session.create_solid_brush(rgba(130, 192, 255, 0.96))?;
-            let line = session.create_solid_brush(rgba(255, 255, 255, 0.90))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.32))?;
-            let body = RoundedRect::uniform(rc(0.16, 0.10, 0.68, 0.80), s * 0.12);
-            session.fill_rounded_rect(&body, &back);
-            session.draw_rounded_rect(&body, &rim, (s * 0.025).max(0.8));
-            session.fill_rounded_rect(
-                &RoundedRect::uniform(rc(0.56, 0.10, 0.28, 0.22), s * 0.08),
-                &top,
-            );
-            session.draw_line(pt(0.28, 0.42), pt(0.72, 0.42), &line, stroke_w);
-            session.draw_line(pt(0.28, 0.58), pt(0.72, 0.58), &line, stroke_w);
-            session.draw_line(pt(0.28, 0.74), pt(0.56, 0.74), &line, stroke_w);
+    let style_builder = StrokeStyleBuilder::new()
+        .caps(CapStyle::Round)
+        .dash_cap(CapStyle::Round)
+        .line_join(LineJoin::Round);
+    let stroke_style = session.stroke_style(&style_builder, &[]).ok();
+
+    let is_light_ink = (0.299 * ink.r + 0.587 * ink.g + 0.114 * ink.b) > 0.5;
+    let shadow_color = if is_light_ink {
+        ColorF {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.24 * alpha,
         }
-        "games" => {
-            // Vivid violet-indigo gamepad controller with D-pad & glowing action buttons.
-            let body_br = session.create_solid_brush(rgba(124, 92, 255, 0.95))?;
-            let grip_br = session.create_solid_brush(rgba(96, 68, 224, 0.95))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.34))?;
-            let dpad = session.create_solid_brush(rgba(255, 255, 255, 0.92))?;
-            let btn_a = session.create_solid_brush(rgba(52, 211, 153, 0.96))?;
-            let btn_b = session.create_solid_brush(rgba(251, 113, 133, 0.96))?;
-            session.fill_ellipse(&Ellipse::circle(pt(0.24, 0.56), s * 0.20), &grip_br);
-            session.fill_ellipse(&Ellipse::circle(pt(0.76, 0.56), s * 0.20), &grip_br);
-            let pad = RoundedRect::uniform(rc(0.14, 0.28, 0.72, 0.44), s * 0.20);
-            session.fill_rounded_rect(&pad, &body_br);
-            session.draw_rounded_rect(&pad, &rim, (s * 0.025).max(0.8));
-            // Left D-pad cross.
-            session.draw_line(pt(0.24, 0.50), pt(0.42, 0.50), &dpad, stroke_w);
-            session.draw_line(pt(0.33, 0.41), pt(0.33, 0.59), &dpad, stroke_w);
-            // Right ABXY dots.
-            let r = (s * 0.055).max(1.5);
-            session.fill_ellipse(&Ellipse::circle(pt(0.65, 0.45), r), &btn_a);
-            session.fill_ellipse(&Ellipse::circle(pt(0.75, 0.55), r), &btn_b);
+    } else {
+        ColorF {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.30 * alpha,
         }
-        "booster" => {
-            // Neon emerald-cyan game accelerator badge with lightning bolt.
-            let disc = session.create_solid_brush(rgba(16, 185, 165, 0.94))?;
-            let glow = session.create_solid_brush(rgba(52, 232, 200, 0.30))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.42))?;
-            let bolt = session.create_solid_brush(rgba(255, 255, 255, 0.98))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.10, 0.80, 0.80), s * 0.24);
-            session.fill_rounded_rect(&card, &disc);
-            session.fill_ellipse(&Ellipse::circle(pt(0.50, 0.46), s * 0.30), &glow);
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            // Stylized lightning bolt.
-            let bw = (s * 0.095).clamp(1.6, 4.2);
-            session.draw_line(pt(0.56, 0.22), pt(0.36, 0.52), &bolt, bw);
-            session.draw_line(pt(0.36, 0.52), pt(0.60, 0.52), &bolt, bw);
-            session.draw_line(pt(0.60, 0.52), pt(0.42, 0.80), &bolt, bw);
-        }
-        "dev" => {
-            // Deep slate-navy developer terminal badge with prompt `>_`.
-            let bg = session.create_solid_brush(rgba(30, 41, 59, 0.95))?;
-            let bar = session.create_solid_brush(rgba(51, 65, 85, 0.95))?;
-            let rim = session.create_solid_brush(rgba(148, 163, 184, 0.45))?;
-            let accent = session.create_solid_brush(rgba(56, 189, 248, 0.98))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.14, 0.80, 0.72), s * 0.14);
-            session.fill_rounded_rect(&card, &bg);
-            session.fill_rounded_rect(
-                &RoundedRect::uniform(rc(0.10, 0.14, 0.80, 0.18), s * 0.10),
-                &bar,
-            );
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            session.draw_line(pt(0.26, 0.46), pt(0.42, 0.58), &accent, stroke_w);
-            session.draw_line(pt(0.42, 0.58), pt(0.26, 0.70), &accent, stroke_w);
-            session.draw_line(pt(0.50, 0.70), pt(0.72, 0.70), &accent, stroke_w);
-        }
-        "media" => {
-            // Warm coral-rose media badge with crisp play emblem.
-            let bg = session.create_solid_brush(rgba(244, 63, 94, 0.94))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.36))?;
-            let play = session.create_solid_brush(rgba(255, 255, 255, 0.96))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.14, 0.80, 0.72), s * 0.20);
-            session.fill_rounded_rect(&card, &bg);
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            let pw = (s * 0.085).clamp(1.6, 3.8);
-            session.draw_line(pt(0.40, 0.34), pt(0.68, 0.50), &play, pw);
-            session.draw_line(pt(0.68, 0.50), pt(0.40, 0.66), &play, pw);
-            session.draw_line(pt(0.40, 0.66), pt(0.40, 0.34), &play, pw);
-        }
-        "tools" => {
-            // Sleek metallic steel gear / utility emblem.
-            let bg = session.create_solid_brush(rgba(100, 116, 139, 0.94))?;
-            let ring = session.create_solid_brush(rgba(241, 245, 249, 0.95))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.36))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.10, 0.80, 0.80), s * 0.22);
-            session.fill_rounded_rect(&card, &bg);
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            session.draw_ellipse(&Ellipse::circle(pt(0.50, 0.50), s * 0.22), &ring, stroke_w * 1.15);
-            for k in 0..6 {
-                let ang = k as f32 * std::f32::consts::FRAC_PI_3;
-                let c = ang.cos();
-                let sn = ang.sin();
-                session.draw_line(
-                    pt(0.50 + c * 0.20, 0.50 + sn * 0.20),
-                    pt(0.50 + c * 0.31, 0.50 + sn * 0.31),
-                    &ring,
-                    stroke_w,
-                );
+    };
+    let main_color = with_alpha(ink, (ink.a.max(0.92)) * 0.92 * alpha);
+    let shadow_brush = session.create_solid_brush(shadow_color)?;
+    let main_brush = session.create_solid_brush(main_color)?;
+    let shadow_dy = (s * 0.025).clamp(0.45, 1.15);
+
+    let paths = preset_svg_paths(id);
+    for &d in paths {
+        let Ok(bez) = BezPath::from_svg(d) else {
+            continue;
+        };
+        // Subtle etched-glass drop shadow so thin strokes remain crisp over busy wallpapers.
+        if let Ok(sh_path) = build_scaled_path(session, &bez, ox, oy + shadow_dy, k) {
+            if let Some(st) = &stroke_style {
+                session.draw_path_styled(&sh_path, &shadow_brush, stroke_w, st);
+            } else {
+                session.draw_path(&sh_path, &shadow_brush, stroke_w);
             }
         }
-        "download" => {
-            // Clean azure download tray + downward arrow.
-            let bg = session.create_solid_brush(rgba(14, 165, 233, 0.94))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.38))?;
-            let ink = session.create_solid_brush(rgba(255, 255, 255, 0.96))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.10, 0.80, 0.80), s * 0.22);
-            session.fill_rounded_rect(&card, &bg);
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            session.draw_line(pt(0.50, 0.26), pt(0.50, 0.62), &ink, stroke_w * 1.1);
-            session.draw_line(pt(0.34, 0.48), pt(0.50, 0.64), &ink, stroke_w * 1.1);
-            session.draw_line(pt(0.66, 0.48), pt(0.50, 0.64), &ink, stroke_w * 1.1);
-            session.draw_line(pt(0.28, 0.74), pt(0.72, 0.74), &ink, stroke_w * 1.1);
-        }
-        "cloud" => {
-            // Bright sky-blue cloud drive emblem.
-            let c_main = session.create_solid_brush(rgba(96, 165, 250, 0.95))?;
-            let c_hi = session.create_solid_brush(rgba(191, 219, 254, 0.96))?;
-            session.fill_ellipse(&Ellipse::circle(pt(0.32, 0.58), s * 0.19), &c_main);
-            session.fill_ellipse(&Ellipse::circle(pt(0.68, 0.58), s * 0.18), &c_main);
-            session.fill_ellipse(&Ellipse::circle(pt(0.50, 0.44), s * 0.24), &c_hi);
-            session.fill_rounded_rect(
-                &RoundedRect::uniform(rc(0.26, 0.54, 0.48, 0.22), s * 0.10),
-                &c_main,
-            );
-        }
-        "star" => {
-            // Warm golden favorites badge with crisp 5-point star silhouette.
-            let bg = session.create_solid_brush(rgba(245, 158, 11, 0.95))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.42))?;
-            let star = session.create_solid_brush(rgba(255, 251, 235, 0.98))?;
-            let card = RoundedRect::uniform(rc(0.10, 0.10, 0.80, 0.80), s * 0.24);
-            session.fill_rounded_rect(&card, &bg);
-            session.draw_rounded_rect(&card, &rim, (s * 0.025).max(0.8));
-            let mut pts = [Vector2::new(0.0, 0.0); 5];
-            for (k, slot) in pts.iter_mut().enumerate() {
-                let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * 2.0 * std::f32::consts::PI / 5.0;
-                *slot = pt(0.50 + ang.cos() * 0.27, 0.52 + ang.sin() * 0.27);
+        if let Ok(main_path) = build_scaled_path(session, &bez, ox, oy, k) {
+            if let Some(st) = &stroke_style {
+                session.draw_path_styled(&main_path, &main_brush, stroke_w, st);
+            } else {
+                session.draw_path(&main_path, &main_brush, stroke_w);
             }
-            let sw = (s * 0.075).clamp(1.4, 3.4);
-            for k in 0..5 {
-                session.draw_line(pts[k], pts[(k + 2) % 5], &star, sw);
-            }
-        }
-        _ => {
-            // "folder" (default): warm amber-gold classic folder with layered front flap.
-            let tab = session.create_solid_brush(rgba(217, 148, 28, 0.96))?;
-            let body = session.create_solid_brush(rgba(251, 191, 36, 0.96))?;
-            let sheen = session.create_solid_brush(rgba(254, 240, 138, 0.45))?;
-            let rim = session.create_solid_brush(rgba(255, 255, 255, 0.34))?;
-            session.fill_rounded_rect(
-                &RoundedRect::uniform(rc(0.10, 0.18, 0.38, 0.20), s * 0.08),
-                &tab,
-            );
-            let front = RoundedRect::uniform(rc(0.10, 0.28, 0.80, 0.56), s * 0.13);
-            session.fill_rounded_rect(&front, &body);
-            session.fill_rounded_rect(
-                &RoundedRect::uniform(rc(0.14, 0.32, 0.72, 0.12), s * 0.06),
-                &sheen,
-            );
-            session.draw_rounded_rect(&front, &rim, (s * 0.025).max(0.8));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::Shape;
+
+    #[test]
+    fn all_preset_svg_paths_parse_cleanly() {
+        for &(id, _) in PRESET_ICONS {
+            let paths = preset_svg_paths(id);
+            assert!(!paths.is_empty(), "preset {id} must have SVG paths");
+            for &d in paths {
+                let bez = BezPath::from_svg(d)
+                    .unwrap_or_else(|e| panic!("preset {id} SVG parse failed: {e:?} for `{d}`"));
+                let bb = bez.bounding_box();
+                assert!(
+                    bb.x0 >= -0.5 && bb.y0 >= -0.5 && bb.x1 <= 24.5 && bb.y1 <= 24.5,
+                    "preset {id} bounds out of 24x24 viewBox: {bb:?}"
+                );
+            }
+        }
+    }
 }

@@ -442,6 +442,22 @@ impl LiveWallpaperSettings {
 /// 小工具: one switch for note, clock and script fences (on by default), and the other tool
 /// settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Which screen edge the built-in Liquid Glass Dock plugin sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+fn default_dock_icon_size() -> u16 {
+    48
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSettings {
@@ -481,6 +497,22 @@ pub struct ToolSettings {
     /// Persisted custom screen position `[x, y]` of the Always-On Clock after dragging.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_on_clock_pos: Option<[i32; 2]>,
+    /// Built-in Liquid Glass Dock bar plugin (floating app launcher pill).
+    #[serde(default)]
+    pub dock_enabled: bool,
+    /// Screen edge where the Liquid Glass Dock bar rests (`bottom`, `top`, `left`, `right`).
+    #[serde(default)]
+    pub dock_edge: DockEdge,
+    /// Base icon size in DIPs for the Dock bar (`40`..=`64`, default `48`).
+    #[serde(default = "default_dock_icon_size")]
+    pub dock_icon_size: u16,
+    /// macOS-style smooth parabolic hover magnification on Dock icons.
+    #[serde(default = "default_true")]
+    pub dock_magnify: bool,
+    /// When true, the Dock floats above normal windows (`HWND_TOPMOST`); when false (default),
+    /// it stays anchored cleanly on the desktop alongside fences with full `Win+D` protection.
+    #[serde(default)]
+    pub dock_topmost: bool,
 }
 
 impl Default for ToolSettings {
@@ -495,6 +527,11 @@ impl Default for ToolSettings {
             always_on_clock: false,
             always_on_clock_dark: false,
             always_on_clock_pos: None,
+            dock_enabled: false,
+            dock_edge: DockEdge::Bottom,
+            dock_icon_size: default_dock_icon_size(),
+            dock_magnify: true,
+            dock_topmost: false,
         }
     }
 }

@@ -765,6 +765,8 @@ pub struct App {
     soft_bin_tile: Option<crate::soft_bin_tile::SoftBinTile>,
     /// Optional built-in Always-On Clock overlay plugin (enabled via Settings › Tools).
     always_on_clock: Option<crate::always_on_clock::AlwaysOnClock>,
+    /// Optional built-in Liquid Glass Dock bar plugin (enabled via Settings › Tools).
+    dock_bar: Option<crate::dock_bar::DockBar>,
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
@@ -3139,6 +3141,7 @@ impl App {
             soft_bin,
             soft_bin_tile: None,
             always_on_clock: None,
+            dock_bar: None,
             marquee_offer_leaving: None,
             offer_ask: None,
             offer_asks: 0,
@@ -3344,6 +3347,7 @@ impl App {
         app.sync_dialog_jump();
         app.ensure_soft_bin_dock();
         app.sync_always_on_clock();
+        app.sync_dock_bar();
         app.sync_theme_watcher();
         // The titles and names the first fences show are laid out on a thread from here on,
         // in the fonts they will have: the fonts' files are opened there. The fonts are set
@@ -5232,6 +5236,36 @@ impl App {
                 self.push_settings_state();
                 self.schedule_save();
             }
+            Command::DockSetEdge(edge) => {
+                self.state.config.settings.tools.dock_edge = edge;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::DockToggleMagnify => {
+                let on = !self.state.config.settings.tools.dock_magnify;
+                self.state.config.settings.tools.dock_magnify = on;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::DockToggleTopmost => {
+                let on = !self.state.config.settings.tools.dock_topmost;
+                self.state.config.settings.tools.dock_topmost = on;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::DockDisable => {
+                self.state.config.settings.tools.dock_enabled = false;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.push_settings_state();
+                self.schedule_save();
+            }
             Command::PickFenceIcon { fence } => self.pick_fence_icon(fence),
             Command::DropInFreeFence {
                 fence,
@@ -5868,6 +5902,45 @@ impl App {
             }
         } else if self.always_on_clock.take().is_some() {
             tracing::info!("always-on clock plugin stopped");
+        }
+    }
+
+    /// Creates, updates, or tears down the built-in Liquid Glass Dock bar plugin
+    /// according to `settings.tools.enabled && settings.tools.dock_enabled`.
+    pub(super) fn sync_dock_bar(&mut self) {
+        let tools = &self.state.config.settings.tools;
+        let want = tools.enabled && tools.dock_enabled;
+        let cfg = crate::dock_bar::DockConfig {
+            edge: tools.dock_edge,
+            icon_size: tools.dock_icon_size.clamp(40, 64),
+            magnify: tools.dock_magnify,
+            topmost: tools.dock_topmost,
+        };
+        if want {
+            let need_recreate = self
+                .dock_bar
+                .as_ref()
+                .is_some_and(|d| d.topmost() != cfg.topmost);
+            if need_recreate {
+                self.dock_bar = None;
+            }
+            if let Some(dock) = &self.dock_bar {
+                dock.update_config(cfg);
+            } else {
+                let store_path = self
+                    .state
+                    .config_path()
+                    .parent()
+                    .map(|p| p.join("dock.json"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("dock.json"));
+                let look = self.compute_soft_bin_look();
+                match crate::dock_bar::DockBar::new(&self.ctx, store_path, cfg, look) {
+                    Ok(dock) => self.dock_bar = Some(dock),
+                    Err(e) => tracing::warn!(error = %e, "liquid glass dock plugin failed to start"),
+                }
+            }
+        } else if self.dock_bar.take().is_some() {
+            tracing::info!("liquid glass dock plugin stopped");
         }
     }
 }

@@ -4557,7 +4557,14 @@ impl FenceChrome {
                     let box_r = glyph_up_square(x + 8.0, title_h);
                     draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
                     let icon_r = Rect::from_xywh(x - 1.0, (title_h - 18.0) * 0.5, 18.0, 18.0);
-                    crate::fence_icons::draw_custom_icon(session, bitmaps, ic, icon_r, swap_a)?;
+                    crate::fence_icons::draw_custom_icon(
+                        session,
+                        bitmaps,
+                        ic,
+                        icon_r,
+                        title_ink,
+                        swap_a,
+                    )?;
                 } else {
                     let box_r = glyph_up_square(x + 8.0, title_h);
                     draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
@@ -4578,7 +4585,14 @@ impl FenceChrome {
                 x += TitleDeco::ICON_W;
             } else if let Some(ic) = custom_icon {
                 let icon_r = Rect::from_xywh(x - 1.0, (title_h - 18.0) * 0.5, 18.0, 18.0);
-                crate::fence_icons::draw_custom_icon(session, bitmaps, ic, icon_r, swap_a)?;
+                crate::fence_icons::draw_custom_icon(
+                    session,
+                    bitmaps,
+                    ic,
+                    icon_r,
+                    title_ink,
+                    swap_a,
+                )?;
                 x += TitleDeco::ICON_W;
                 title_w = (title_w - TitleDeco::ICON_W).max(20.0);
             }
@@ -4780,14 +4794,25 @@ impl FenceChrome {
         let morph_scale = 0.88 + 0.12 * a;
 
         if let Some(ic) = tile.custom_icon {
-            let icon_side = (side * 0.62).clamp(28.0, 56.0) * morph_scale;
+            let ratio = match ic {
+                crate::fence_icons::CustomFenceIcon::Preset(_) => 0.48,
+                crate::fence_icons::CustomFenceIcon::Image { .. } => 0.58,
+            };
+            let icon_side = (side * ratio).clamp(24.0, 52.0) * morph_scale;
             let dst = Rect::from_xywh(
                 cx - icon_side * 0.5,
                 cy - icon_side * 0.5,
                 icon_side,
                 icon_side,
             );
-            crate::fence_icons::draw_custom_icon(session, bitmaps, ic, dst, a)?;
+            crate::fence_icons::draw_custom_icon(
+                session,
+                bitmaps,
+                ic,
+                dst,
+                theme.text_primary,
+                a,
+            )?;
         } else if count == 0 {
             // Minimalist vector folder outline for an empty fence tile.
             let fw = 30.0 * morph_scale;

@@ -9,6 +9,7 @@ mod app;
 mod commands;
 mod desktop_peek;
 mod dialog_jump;
+mod dock_bar;
 mod double_ctrl;
 mod drag_guides;
 mod drop_preview;

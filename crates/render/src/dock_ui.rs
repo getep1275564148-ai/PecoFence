@@ -1,42 +1,46 @@
 //! Direct2D + real GPU Liquid Glass renderer for the built-in Dock Bar plugin.
 //!
-//! Spatial magnification uses the pointer-invariant Raised-Cosine (Hann window) closed-form
-//! integral inspired by macOS Dock / Muelle / dash2dock-motion / Fluctus:
-//!   w(u) = (1 + cos(pi * u)) / 2
-//!   W(u) = u / 2 + sin(pi * u) / (2 * pi)
-//!   X(r) = r + sign(r - p) * (M - 1) * alpha * R * W(u)
-//!   S(r) = base * (1 + (M - 1) * alpha * w(u))
-//!
-//! Because X(p) == p and X'(r) >= 1 everywhere, the icon directly beneath the pointer never
-//! drifts away, neighbors part symmetrically without overlap or oscillation, and the glass
-//! capsule breathes organically around the icons.
+//! Aesthetic & motion principles:
+//! - Rock-steady Liquid Glass capsule: the capsule shell NEVER wobbles or slides during hover —
+//!   only the icons themselves gently scale (`1.0x..=1.24x`) and float upward in place.
+//! - True Liquid Glass water-ripple reflection beneath each bottom-docked icon: vertically
+//!   mirrored icon slices clipped cleanly inside the glass shelf with soft ripple phase shifts,
+//!   smooth alpha decay, and a delicate water-surface sheen line.
+//! - Smooth Raised-Cosine (Hann window) spatial falloff coupled with critically damped springs
+//!   in `dock_bar.rs` for effortless, restrained motion and 0% idle CPU.
 
 use crate::backdrop::Image;
 use crate::soft_bin_ui::{SoftBinLook, TileGlassBackdrop};
 use crate::theme::{Lens, font_text, with_alpha};
 use pecofence_core::model::DockEdge;
 use windows_canvas::{
-    ColorF, DrawingSession, Ellipse, FontWeight, GradientStop, ParagraphAlignment, Rect,
+    ColorF, DrawingSession, FontWeight, GradientStop, Matrix3x2, ParagraphAlignment, Rect,
     RoundedRect, TextAlignment, TextFormat, Vector2, WordWrapping,
 };
 use windows_core::Result;
 
-/// Maximum hover magnification factor (`1.0` at rest, `1.48x` peak under pointer).
-pub const DOCK_MAG_PEAK: f32 = 1.48;
+/// Restrained, elegant peak hover magnification (`1.0x` at rest, `1.24x` peak under pointer).
+pub const DOCK_MAG_PEAK: f32 = 1.24;
 /// Base padding inside the glass capsule along the main axis (DIPs).
-pub const PILL_PAD_MAIN_DIP: f32 = 12.0;
-/// Extra grab-handle width on each end of the capsule when the Dock position is unlocked (DIPs).
+pub const PILL_PAD_MAIN_DIP: f32 = 14.0;
+/// Extra grab-handle width on each end of the capsule when unlocked (DIPs).
 pub const GRIP_PAD_DIP: f32 = 14.0;
-/// Padding inside the glass capsule along the cross axis (DIPs).
+/// Standard cross-axis padding inside the glass capsule (DIPs).
 pub const PILL_PAD_CROSS_DIP: f32 = 9.0;
-/// Resting gap between adjacent icons inside the capsule (DIPs).
-pub const ITEM_GAP_DIP: f32 = 8.0;
-/// Room on the outward side for magnified icon lift + floating tooltip pill (DIPs).
-pub const POPOUT_HEADROOM_DIP: f32 = 52.0;
+/// Bottom shelf room on `DockEdge::Bottom` to host the Liquid Glass water-ripple reflection (DIPs).
+pub const REFLECTION_SHELF_DIP: f32 = 15.0;
+/// Extra room on the outward side for lifted icon + floating name micro-pill (DIPs).
+pub const POPOUT_HEADROOM_DIP: f32 = 46.0;
 /// Outer breathing margin around the capsule so anti-aliased edges and guide lines never clip.
 pub const OUTER_MARGIN_DIP: f32 = 10.0;
 /// Empty-state pill length along the main axis (DIPs).
 pub const EMPTY_PILL_MAIN_DIP: f32 = 256.0;
+
+#[inline]
+fn item_gap_for(base: f32) -> f32 {
+    // Guarantees zero overlap at peak 1.24x in-place scaling across all icon sizes (40..=64 DIP).
+    (base * 0.25).max(10.0)
+}
 
 /// One pinned item passed into [`DockRenderer::draw`].
 pub struct DockItemDraw<'a> {
@@ -54,7 +58,7 @@ pub struct DockDragVisual<'a> {
     pub key: &'a str,
     pub label: &'a str,
     pub icon: Option<&'a Image>,
-    /// Cursor position in Dock window DIP coordinates (clamped into visible window for feedback).
+    /// Cursor position in Dock window DIP coordinates.
     pub pos_dip: (f32, f32),
     /// True when the user dragged far enough outside the Dock to unpin on release.
     pub removing: bool,
@@ -85,6 +89,7 @@ pub struct DockLayout {
     pub item_scales: Vec<f32>,
     pub edge: DockEdge,
     pub icon_size: f32,
+    pub item_gap: f32,
     pub rest_center_main: f32,
 }
 
@@ -97,26 +102,8 @@ fn hann_weight(u: f32) -> f32 {
     }
 }
 
-#[inline]
-fn hann_integral(u: f32) -> f32 {
-    let u = u.clamp(0.0, 1.0);
-    0.5 * u + (std::f32::consts::PI * u).sin() / (2.0 * std::f32::consts::PI)
-}
-
-/// Maps a resting main-axis coordinate `r` through the pointer-invariant Hann integral field.
-#[inline]
-fn map_coord(r: f32, pointer: f32, radius: f32, peak_delta: f32) -> f32 {
-    if peak_delta <= 0.0001 || radius <= 1.0 {
-        return r;
-    }
-    let d = r - pointer;
-    let u = (d.abs() / radius).min(1.0);
-    r + d.signum() * peak_delta * radius * hann_integral(u)
-}
-
 impl DockLayout {
-    /// Computes window bounds, glass capsule rect, grab handles, and every icon's exact
-    /// pointer-invariant magnified bounding rect.
+    /// Computes rock-steady capsule geometry and gentle in-place magnified icon rects.
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         edge: DockEdge,
@@ -128,55 +115,30 @@ impl DockLayout {
         locked: bool,
     ) -> Self {
         let base = icon_size.clamp(36.0, 68.0);
+        let gap = item_gap_for(base);
         let horizontal = matches!(edge, DockEdge::Bottom | DockEdge::Top);
-        let stride = base + ITEM_GAP_DIP;
+        let stride = base + gap;
         let end_pad = PILL_PAD_MAIN_DIP + if locked { 0.0 } else { GRIP_PAD_DIP };
-        let radius = (stride * 2.45).max(118.0);
-        let max_expand_total = if count == 0 {
-            0.0
-        } else {
-            // Maximum total expansion across the entire Hann kernel: (M - 1) * R (integral over [-R, R] = R).
-            (DOCK_MAG_PEAK - 1.0) * radius + 16.0
-        };
+        let radius = (stride * 2.0).max(96.0);
 
-        let rest_content = if count == 0 {
+        let content_main = if count == 0 {
             EMPTY_PILL_MAIN_DIP - end_pad * 2.0
         } else {
-            count as f32 * base + ITEM_GAP_DIP * count.saturating_sub(1) as f32
+            count as f32 * base + gap * count.saturating_sub(1) as f32
         };
-        let rest_pill_main = (rest_content + end_pad * 2.0).max(base + end_pad * 2.0);
-        let pill_cross = base + PILL_PAD_CROSS_DIP * 2.0;
+        // Capsule size stays 100% invariant during hover — zero wobble!
+        let pill_main = (content_main + end_pad * 2.0).max(base + end_pad * 2.0);
+        let pill_cross = if matches!(edge, DockEdge::Bottom) {
+            base + PILL_PAD_CROSS_DIP + REFLECTION_SHELF_DIP
+        } else {
+            base + PILL_PAD_CROSS_DIP * 2.0
+        };
 
-        // Window main span is fixed for a given item count so hovering NEVER resizes or shifts the HWND.
-        let total_main = (rest_pill_main + max_expand_total + OUTER_MARGIN_DIP * 2.0).ceil();
+        let total_main = (pill_main + OUTER_MARGIN_DIP * 2.0).ceil();
         let total_cross = (pill_cross + POPOUT_HEADROOM_DIP + OUTER_MARGIN_DIP * 2.0).ceil();
-
         let rest_center_main = total_main * 0.5;
-        let rest_content_start = rest_center_main - rest_content * 0.5;
-        let rest_content_end = rest_center_main + rest_content * 0.5;
-
-        let alpha = hover_alpha.clamp(0.0, 1.0);
-        let peak_delta = if count > 0 && cursor_main.is_some() {
-            (DOCK_MAG_PEAK - 1.0) * alpha
-        } else {
-            0.0
-        };
-        let pointer = cursor_main.unwrap_or(rest_center_main);
-
-        // Compute mapped capsule span along main axis.
-        let (pill_start_main, pill_end_main) = if count == 0 {
-            (
-                rest_center_main - rest_pill_main * 0.5,
-                rest_center_main + rest_pill_main * 0.5,
-            )
-        } else {
-            let mapped_left = map_coord(rest_content_start, pointer, radius, peak_delta);
-            let mapped_right = map_coord(rest_content_end, pointer, radius, peak_delta);
-            let s = (mapped_left - end_pad).max(OUTER_MARGIN_DIP);
-            let e = (mapped_right + end_pad).min(total_main - OUTER_MARGIN_DIP);
-            (s, e.max(s + base + end_pad))
-        };
-        let pill_main = pill_end_main - pill_start_main;
+        let pill_start_main = rest_center_main - pill_main * 0.5;
+        let content_start = rest_center_main - content_main * 0.5;
 
         let (win_w, win_h, pill) = match edge {
             DockEdge::Bottom => (
@@ -227,33 +189,40 @@ impl DockLayout {
             )
         };
 
+        let alpha = hover_alpha.clamp(0.0, 1.0);
+        let peak_delta = if count > 0 && cursor_main.is_some() {
+            (DOCK_MAG_PEAK - 1.0) * alpha
+        } else {
+            0.0
+        };
+        let pointer = cursor_main.unwrap_or(rest_center_main);
+
         let mut item_rects = Vec::with_capacity(count);
         let mut item_scales = Vec::with_capacity(count);
         for i in 0..count {
-            let r_center = rest_content_start + i as f32 * stride + base * 0.5;
-            let u = ((r_center - pointer).abs() / radius).min(1.0);
+            let center = content_start + i as f32 * stride + base * 0.5;
+            let u = ((center - pointer).abs() / radius).min(1.0);
             let sc = 1.0 + peak_delta * hann_weight(u);
             let sz = base * sc;
-            let mapped_center = map_coord(r_center, pointer, radius, peak_delta);
-            let bounce_dip = bounces.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 11.0;
-            // Smooth upward pop-out lift proportional to magnification so magnified icons float gracefully.
-            let mag_lift = (sc - 1.0) * 5.0;
+            let bounce_dip = bounces.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 9.0;
+            // Subtle, poised buoyancy lift (~4.3 DIP at peak) while icons stay anchored to their slots.
+            let mag_lift = (sc - 1.0) * 18.0;
             let rect = match edge {
                 DockEdge::Bottom => {
-                    let bottom = pill.bottom - PILL_PAD_CROSS_DIP - bounce_dip - mag_lift;
-                    Rect::from_xywh(mapped_center - sz * 0.5, bottom - sz, sz, sz)
+                    let bottom = pill.bottom - REFLECTION_SHELF_DIP - bounce_dip - mag_lift;
+                    Rect::from_xywh(center - sz * 0.5, bottom - sz, sz, sz)
                 }
                 DockEdge::Top => {
                     let top = pill.top + PILL_PAD_CROSS_DIP + bounce_dip + mag_lift;
-                    Rect::from_xywh(mapped_center - sz * 0.5, top, sz, sz)
+                    Rect::from_xywh(center - sz * 0.5, top, sz, sz)
                 }
                 DockEdge::Left => {
                     let left = pill.left + PILL_PAD_CROSS_DIP + bounce_dip + mag_lift;
-                    Rect::from_xywh(left, mapped_center - sz * 0.5, sz, sz)
+                    Rect::from_xywh(left, center - sz * 0.5, sz, sz)
                 }
                 DockEdge::Right => {
                     let right = pill.right - PILL_PAD_CROSS_DIP - bounce_dip - mag_lift;
-                    Rect::from_xywh(right - sz, mapped_center - sz * 0.5, sz, sz)
+                    Rect::from_xywh(right - sz, center - sz * 0.5, sz, sz)
                 }
             };
             item_rects.push(rect);
@@ -270,13 +239,14 @@ impl DockLayout {
             item_scales,
             edge,
             icon_size: base,
+            item_gap: gap,
             rest_center_main,
         }
     }
 
     /// Hit-tests a DIP point against icons (tight enough not to steal the grip handles).
     pub fn hit_item(&self, x: f32, y: f32) -> Option<usize> {
-        let pad = ITEM_GAP_DIP * 0.42;
+        let pad = self.item_gap * 0.40;
         for (i, r) in self.item_rects.iter().enumerate() {
             if x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad {
                 return Some(i);
@@ -377,10 +347,10 @@ impl DockRenderer {
 
         let pill = layout.pill;
         let min_side = pill.width().min(pill.height());
-        let radius = (min_side * 0.36).clamp(16.0, 26.0);
+        let radius = (min_side * 0.34).clamp(16.0, 26.0);
         let removing_drag = overlay.drag_visual.as_ref().is_some_and(|d| d.removing);
 
-        // 0. Center-alignment magnetic guide line (drawn cleanly behind & through capsule when snapped).
+        // 0. Center-alignment magnetic guide line while dragging and snapped to monitor centerline.
         if overlay.dragging_bar && overlay.snapped_center {
             self.draw_center_guide(s, layout, look)?;
         }
@@ -481,6 +451,28 @@ impl DockRenderer {
         )?;
         s.fill_rounded_rect(&RoundedRect::uniform(pill, radius), &sheen_grad);
 
+        // 3.5 Delicate reflective water-shelf horizon line inside Bottom Dock capsule.
+        if matches!(layout.edge, DockEdge::Bottom) && !items.is_empty() {
+            let shelf_y = pill.bottom - REFLECTION_SHELF_DIP + 1.0;
+            let horizon_grad = s.create_linear_gradient(
+                Vector2::new(pill.left + 12.0, shelf_y),
+                Vector2::new(pill.right - 12.0, shelf_y),
+                &[
+                    GradientStop::new(0.0, ColorF::TRANSPARENT),
+                    GradientStop::new(0.18, ColorF::new(1.0, 1.0, 1.0, 0.14)),
+                    GradientStop::new(0.50, ColorF::new(1.0, 1.0, 1.0, 0.22)),
+                    GradientStop::new(0.82, ColorF::new(1.0, 1.0, 1.0, 0.14)),
+                    GradientStop::new(1.0, ColorF::TRANSPARENT),
+                ],
+            )?;
+            s.draw_line(
+                Vector2::new(pill.left + 12.0, shelf_y),
+                Vector2::new(pill.right - 12.0, shelf_y),
+                &horizon_grad,
+                0.85,
+            );
+        }
+
         // 4. Fresnel directional rim.
         let rim_color = if removing_drag {
             ColorF::new(0.96, 0.34, 0.42, 0.92)
@@ -519,7 +511,7 @@ impl DockRenderer {
             );
         }
 
-        // 4.5 Subtle frosted end grab-handle bars when unlocked so users immediately see Dock is draggable.
+        // 4.5 Subtle frosted end grab-handle bars when unlocked.
         if !overlay.locked {
             let grip_a = if overlay.dragging_bar {
                 0.78
@@ -544,7 +536,7 @@ impl DockRenderer {
             }
         }
 
-        // 5. Empty state hint or pinned icons.
+        // 5. Empty state hint or pinned icons + Liquid Glass water-ripple reflections.
         if items.is_empty() {
             let text_br = s.create_solid_brush(with_alpha(look.icon, 0.82))?;
             let msg = if overlay.hot_drop {
@@ -566,7 +558,7 @@ impl DockRenderer {
             };
             let sc = layout.item_scales.get(i).copied().unwrap_or(1.0);
             let draw_r = if item.pressed {
-                let shrink = rect.width() * 0.055;
+                let shrink = rect.width() * 0.05;
                 Rect::new(
                     rect.left + shrink,
                     rect.top + shrink,
@@ -577,18 +569,18 @@ impl DockRenderer {
                 rect
             };
 
-            // Soft ground contact shadow beneath elevated/magnified icons for organic 3D float.
-            if matches!(layout.edge, DockEdge::Bottom) && sc > 1.02 {
+            // True Liquid Glass water-ripple reflection on the bottom glass shelf.
+            if matches!(layout.edge, DockEdge::Bottom) {
                 let lift_t = ((sc - 1.0) / (DOCK_MAG_PEAK - 1.0)).clamp(0.0, 1.0);
-                let sh_rx = draw_r.width() * (0.34 + 0.06 * lift_t);
-                let sh_ry = 2.6 + 1.4 * lift_t;
-                let sh_cx = (draw_r.left + draw_r.right) * 0.5;
-                let sh_cy = pill.bottom - 5.0;
-                let sh_br = s.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, 0.20 * lift_t))?;
-                s.fill_ellipse(
-                    &Ellipse::new(Vector2::new(sh_cx, sh_cy), sh_rx, sh_ry),
-                    &sh_br,
-                );
+                Self::draw_water_reflection(
+                    s,
+                    &mut glass_bg,
+                    item.key,
+                    item.icon,
+                    draw_r,
+                    pill,
+                    lift_t,
+                )?;
             }
 
             Self::draw_icon_bitmap(s, &mut glass_bg, item.key, item.icon, draw_r, look, 1.0)?;
@@ -596,9 +588,9 @@ impl DockRenderer {
             if item.hovered && overlay.drag_visual.is_none() && !overlay.dragging_bar {
                 hovered_tip = Some((item.label, rect));
                 let dot_br = s.create_solid_brush(with_alpha(look.icon, 0.88))?;
-                let dot_r = 2.1;
+                let dot_r = 2.0;
                 let (dx, dy) = match layout.edge {
-                    DockEdge::Bottom => ((rect.left + rect.right) * 0.5, pill.bottom - 4.5),
+                    DockEdge::Bottom => ((rect.left + rect.right) * 0.5, pill.bottom - 4.0),
                     DockEdge::Top => ((rect.left + rect.right) * 0.5, pill.top + 4.5),
                     DockEdge::Left => (pill.left + 4.5, (rect.top + rect.bottom) * 0.5),
                     DockEdge::Right => (pill.right - 4.5, (rect.top + rect.bottom) * 0.5),
@@ -625,12 +617,16 @@ impl DockRenderer {
                     layout
                         .item_rects
                         .first()
-                        .map_or(pill.left + PILL_PAD_MAIN_DIP, |r| r.left - ITEM_GAP_DIP * 0.5)
+                        .map_or(pill.left + PILL_PAD_MAIN_DIP, |r| {
+                            r.left - layout.item_gap * 0.5
+                        })
                 } else if slot >= layout.item_rects.len() {
                     layout
                         .item_rects
                         .last()
-                        .map_or(pill.right - PILL_PAD_MAIN_DIP, |r| r.right + ITEM_GAP_DIP * 0.5)
+                        .map_or(pill.right - PILL_PAD_MAIN_DIP, |r| {
+                            r.right + layout.item_gap * 0.5
+                        })
                 } else {
                     (layout.item_rects[slot - 1].right + layout.item_rects[slot].left) * 0.5
                 };
@@ -640,33 +636,47 @@ impl DockRenderer {
                     layout
                         .item_rects
                         .first()
-                        .map_or(pill.top + PILL_PAD_MAIN_DIP, |r| r.top - ITEM_GAP_DIP * 0.5)
+                        .map_or(pill.top + PILL_PAD_MAIN_DIP, |r| {
+                            r.top - layout.item_gap * 0.5
+                        })
                 } else if slot >= layout.item_rects.len() {
                     layout
                         .item_rects
                         .last()
-                        .map_or(pill.bottom - PILL_PAD_MAIN_DIP, |r| r.bottom + ITEM_GAP_DIP * 0.5)
+                        .map_or(pill.bottom - PILL_PAD_MAIN_DIP, |r| {
+                            r.bottom + layout.item_gap * 0.5
+                        })
                 } else {
                     (layout.item_rects[slot - 1].bottom + layout.item_rects[slot].top) * 0.5
                 };
                 Rect::from_xywh(pill.left + 9.0, by - 1.5, pill.width() - 18.0, 3.0)
             };
-            let glow = Rect::new(bar.left - 2.0, bar.top - 2.0, bar.right + 2.0, bar.bottom + 2.0);
+            let glow = Rect::new(
+                bar.left - 2.0,
+                bar.top - 2.0,
+                bar.right + 2.0,
+                bar.bottom + 2.0,
+            );
             s.fill_rounded_rect(&RoundedRect::uniform(glow, 3.5), &glow_br);
             s.fill_rounded_rect(&RoundedRect::uniform(bar, 1.5), &accent_br);
         }
 
         // 7. Lifted floating icon following cursor during reorder or drag-out removal.
         if let Some(drag) = &overlay.drag_visual {
-            let sz = layout.icon_size * if drag.removing { 0.88 } else { 1.12 };
-            let cx = drag.pos_dip.0.clamp(sz * 0.5 + 4.0, (layout.win_w - sz * 0.5 - 4.0).max(sz * 0.5 + 4.0));
-            let cy = drag.pos_dip.1.clamp(sz * 0.5 + 4.0, (layout.win_h - sz * 0.5 - 4.0).max(sz * 0.5 + 4.0));
+            let sz = layout.icon_size * if drag.removing { 0.88 } else { 1.08 };
+            let cx = drag.pos_dip.0.clamp(
+                sz * 0.5 + 4.0,
+                (layout.win_w - sz * 0.5 - 4.0).max(sz * 0.5 + 4.0),
+            );
+            let cy = drag.pos_dip.1.clamp(
+                sz * 0.5 + 4.0,
+                (layout.win_h - sz * 0.5 - 4.0).max(sz * 0.5 + 4.0),
+            );
             let r = Rect::from_xywh(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
             let alpha = if drag.removing { 0.62 } else { 0.96 };
             Self::draw_icon_bitmap(s, &mut glass_bg, drag.key, drag.icon, r, look, alpha)?;
 
             if drag.removing {
-                // Vivid rose-red "×" badge on top-right of dragged icon + crisp remove pill.
                 let bsz = 18.0;
                 let badge_r = Rect::from_xywh(r.right - bsz * 0.72, r.top - bsz * 0.25, bsz, bsz);
                 s.fill_rounded_rect(
@@ -833,6 +843,110 @@ impl DockRenderer {
         Ok(())
     }
 
+    /// Draws a crisp vertically mirrored water-ripple reflection of the icon across 5 thin
+    /// clipped horizontal slices inside the bottom Liquid Glass shelf.
+    fn draw_water_reflection(
+        s: &DrawingSession<'_>,
+        glass_bg: &mut Option<TileGlassBackdrop<'_>>,
+        key: &str,
+        icon: Option<&Image>,
+        draw_r: Rect,
+        pill: Rect,
+        lift_t: f32,
+    ) -> Result<()> {
+        let Some(img) = icon else {
+            return Ok(());
+        };
+        let Some(bg_ctx) = glass_bg.as_mut() else {
+            return Ok(());
+        };
+        let Ok(bmp) = bg_ctx.bitmaps.get_or_upload(s, key, img) else {
+            return Ok(());
+        };
+
+        let iw = img.width.max(1) as f32;
+        let ih = img.height.max(1) as f32;
+        let fit = (draw_r.width() / iw).min(draw_r.height() / ih);
+        let dw = iw * fit;
+        let dh = ih * fit;
+        let dst = Rect::from_xywh(
+            draw_r.left + (draw_r.width() - dw) * 0.5,
+            draw_r.top + (draw_r.height() - dh) * 0.5,
+            dw,
+            dh,
+        );
+
+        let shelf_top = pill.bottom - REFLECTION_SHELF_DIP + 1.5;
+        let shelf_bot = pill.bottom - 2.2;
+        let band_h = shelf_bot - shelf_top;
+        if band_h < 3.0 {
+            return Ok(());
+        }
+
+        // Reflection starts right beneath the resting water plane and subtly separates + ripples on lift.
+        let water_y = shelf_top + lift_t * 1.4;
+        let sy = 0.42_f32;
+        let fade = 1.0 - 0.28 * lift_t;
+        let ripple_amp = 1.0 + 0.85 * lift_t;
+        let clip_l = (dst.left - 3.0).max(pill.left + 6.0);
+        let clip_r = (dst.right + 3.0).min(pill.right - 6.0);
+        if clip_r <= clip_l {
+            return Ok(());
+        }
+
+        const SLICES: [(f32, f32); 5] = [
+            (0.24, 0.45),
+            (0.15, -0.85),
+            (0.09, 1.15),
+            (0.045, -0.95),
+            (0.018, 0.65),
+        ];
+        let slice_h = band_h / SLICES.len() as f32;
+        let prev_xf = s.transform();
+
+        for (idx, &(base_a, base_dx)) in SLICES.iter().enumerate() {
+            let y0 = shelf_top + idx as f32 * slice_h;
+            let y1 = (y0 + slice_h + 0.35).min(shelf_bot);
+            let Ok(_clip) =
+                pecofence_platform::d2d::push_axis_aligned_clip(s.raw(), clip_l, y0, clip_r, y1)
+            else {
+                continue;
+            };
+            let dx = base_dx * ripple_amp;
+            let flip = Matrix3x2 {
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: -sy,
+                m31: dx,
+                m32: water_y + dst.bottom * sy,
+            };
+            s.set_transform(&(flip * prev_xf));
+            s.draw_bitmap(&bmp, &dst, (base_a * fade).clamp(0.0, 0.4));
+            s.set_transform(&prev_xf);
+        }
+
+        // Delicate specular water-ripple glint right below the icon base.
+        let glint_y = shelf_top + 0.6;
+        let glint_a = 0.14 + 0.12 * lift_t;
+        let glint_grad = s.create_linear_gradient(
+            Vector2::new(dst.left, glint_y),
+            Vector2::new(dst.right, glint_y),
+            &[
+                GradientStop::new(0.0, ColorF::TRANSPARENT),
+                GradientStop::new(0.5, ColorF::new(1.0, 1.0, 1.0, glint_a)),
+                GradientStop::new(1.0, ColorF::TRANSPARENT),
+            ],
+        )?;
+        s.draw_line(
+            Vector2::new(dst.left + 2.0, glint_y),
+            Vector2::new(dst.right - 2.0, glint_y),
+            &glint_grad,
+            1.0,
+        );
+        Ok(())
+    }
+
     fn draw_icon_bitmap(
         s: &DrawingSession<'_>,
         glass_bg: &mut Option<TileGlassBackdrop<'_>>,
@@ -877,19 +991,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hann_integral_is_pointer_invariant_and_monotonic() {
-        let layout = DockLayout::compute(DockEdge::Bottom, 48.0, 6, 1.0, Some(220.0), &[], false);
-        assert_eq!(layout.item_rects.len(), 6);
-        for w in layout.item_rects.windows(2) {
-            assert!(
-                w[0].right < w[1].left,
-                "magnified icons must never overlap: {:?} vs {:?}",
-                w[0],
-                w[1]
+    fn fixed_pill_and_non_overlapping_gentle_magnification() {
+        for base in [40.0_f32, 48.0, 56.0, 64.0] {
+            let rest = DockLayout::compute(DockEdge::Bottom, base, 6, 0.0, None, &[], false);
+            let left = DockLayout::compute(
+                DockEdge::Bottom,
+                base,
+                6,
+                1.0,
+                Some(rest.item_rects[0].left + base * 0.5),
+                &[],
+                false,
             );
+            let mid = DockLayout::compute(
+                DockEdge::Bottom,
+                base,
+                6,
+                1.0,
+                Some(rest.rest_center_main),
+                &[],
+                false,
+            );
+            let right = DockLayout::compute(
+                DockEdge::Bottom,
+                base,
+                6,
+                1.0,
+                Some(rest.item_rects[5].left + base * 0.5),
+                &[],
+                false,
+            );
+            // Capsule must NEVER wobble or resize during hover!
+            for hovered in [&left, &mid, &right] {
+                assert!(
+                    (hovered.pill.left - rest.pill.left).abs() < 1e-4
+                        && (hovered.pill.right - rest.pill.right).abs() < 1e-4,
+                    "dock capsule must stay rock-steady during hover"
+                );
+                for w in hovered.item_rects.windows(2) {
+                    assert!(
+                        w[0].right <= w[1].left + 0.1,
+                        "gentle magnified icons at base={base} must not overlap: {:?} vs {:?}",
+                        w[0],
+                        w[1]
+                    );
+                }
+            }
         }
-        // Pointer coordinate must remain strictly fixed under mapping.
-        let p = 220.0;
-        assert!((map_coord(p, p, 140.0, 0.48) - p).abs() < 1e-4);
     }
 }

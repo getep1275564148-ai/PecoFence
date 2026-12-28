@@ -355,11 +355,11 @@ impl DockView {
         self.last_tick = now;
 
         let target_alpha = if self.want_magnify() { 1.0 } else { 0.0 };
-        let alpha_moving = self.hover_spring.step(target_alpha, dt, 20.0, 0.94);
+        let alpha_moving = self.hover_spring.step(target_alpha, dt, 16.0, 0.96);
 
         let mut cursor_moving = false;
         if let Some(target_c) = self.cursor_target_main {
-            cursor_moving = self.cursor_spring.step(target_c, dt, 36.0, 1.0);
+            cursor_moving = self.cursor_spring.step(target_c, dt, 28.0, 1.0);
         }
         if !alpha_moving && self.hover_spring.value <= 0.001 {
             self.cursor_target_main = None;

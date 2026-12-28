@@ -4690,7 +4690,7 @@ impl FenceWindow {
     }
 
     /// Enables or disables free grid-slot placement inside a normal fence.
-    pub fn set_fence_free(&self, cells: Option<HashMap<ItemId, [u16; 2]>>) {
+    pub fn set_fence_free(&self, cells: Option<BTreeMap<ItemId, [u16; 2]>>) {
         self.with_view(|v| {
             if v.fence_free != cells {
                 v.fence_free = cells;
@@ -4711,7 +4711,7 @@ impl FenceWindow {
 
     /// Glides icons that were just dropped into free grid slots of a normal fence from their
     /// screen release points into their settled cells.
-    pub fn land_moved_icons(&self, centres: &[(ItemId, (i32, i32))]) {
+    pub fn land_free_fence_icons(&self, centres: &[(ItemId, (i32, i32))]) {
         self.with_view(|v| {
             if v.land_moved_icons(centres) {
                 let _ = v.redraw_content();

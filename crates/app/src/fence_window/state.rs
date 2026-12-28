@@ -882,7 +882,7 @@ pub struct FenceViewState {
     pub(super) desktop_free_sent: Option<Vec<(ItemId, [u16; 2])>>,
     /// Free grid-slot placement inside a normal (non-bare) fence (`Fence::free_placement`):
     /// maps each item to its `[col, row]` grid cell inside the fence's own content area.
-    pub(super) fence_free: Option<HashMap<ItemId, [u16; 2]>>,
+    pub(super) fence_free: Option<BTreeMap<ItemId, [u16; 2]>>,
     /// The icons selected when a rectangle drawn on the desktop started (kept with Ctrl or
     /// Shift); None while no rectangle is drawn.
     pub(super) desktop_band_base: Option<HashSet<usize>>,

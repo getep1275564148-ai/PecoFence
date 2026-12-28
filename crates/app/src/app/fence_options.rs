@@ -862,7 +862,7 @@ impl App {
         let host = self.state.host_of(fence);
         self.apply_fence_view(host);
         if let Some(w) = self.fences.get(&host) {
-            w.land_moved_icons(&centres);
+            w.land_free_fence_icons(&centres);
         }
         self.schedule_save();
     }

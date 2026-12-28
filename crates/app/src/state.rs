@@ -2972,6 +2972,10 @@ impl AppState {
         self.set_fence_field(id, |f| &mut f.open_folders_inside, on);
     }
 
+    pub fn set_custom_icon(&mut self, id: FenceId, icon: Option<String>) {
+        self.set_fence_field(id, |f| &mut f.custom_icon, icon);
+    }
+
     pub fn set_hide_title_icon(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.hide_title_icon, on);
     }

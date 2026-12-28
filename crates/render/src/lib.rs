@@ -22,6 +22,7 @@ pub mod bitmaps;
 pub mod control_look;
 pub mod custom_theme;
 pub mod fence_chrome;
+pub mod fence_icons;
 #[allow(
     non_snake_case,
     non_upper_case_globals,

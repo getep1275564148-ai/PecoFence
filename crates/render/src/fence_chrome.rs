@@ -508,6 +508,7 @@ pub struct MiniTileIcon<'a> {
 /// Visual payload for a normal fence collapsed into an 84×84 DIP mini-icon tile.
 pub struct MiniTileDraw<'a> {
     pub icons: &'a [MiniTileIcon<'a>],
+    pub custom_icon: Option<crate::fence_icons::CustomFenceIcon<'a>>,
     pub alpha: f32,
     pub hover: f32,
     pub title: &'a str,
@@ -3916,6 +3917,54 @@ impl FenceChrome {
         state: TitleState,
         style: FenceStyle,
     ) -> Result<()> {
+        self.draw_with_icon(
+            session,
+            bitmaps,
+            theme,
+            scale,
+            width,
+            height,
+            backdrop,
+            title,
+            title_count,
+            filter_tag,
+            caption,
+            rolled_up,
+            roll_t,
+            opacity,
+            tabs,
+            pill,
+            deco,
+            state,
+            style,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_icon(
+        &self,
+        session: &DrawingSession<'_>,
+        bitmaps: &mut BitmapCache,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        backdrop: Backdrop<'_>,
+        title: &str,
+        title_count: Option<&str>,
+        filter_tag: Option<(&str, &str, &str)>,
+        caption: Option<&str>,
+        rolled_up: bool,
+        roll_t: f32,
+        opacity: f32,
+        tabs: &[TabDraw<'_>],
+        pill: Option<(f32, f32)>,
+        deco: TitleDeco,
+        state: TitleState,
+        style: FenceStyle,
+        custom_icon: Option<crate::fence_icons::CustomFenceIcon<'_>>,
+    ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
         // Per-fence opacity: <1 thins the layer over the glass, >1 adds a solid veil on top.
@@ -4484,6 +4533,7 @@ impl FenceChrome {
                 let format = &self.title_glyph_format;
                 self.draw_glyph(session, &foreground, glyph, format, slot, brush, swap_a);
             };
+            let mut title_w = title_w;
             if deco.folder_icon {
                 // Folder glyph (E8B7) aligned with the title baseline. Inside a subfolder it is
                 // the up button (E74A), as in a folder tab; at the root it opens the folder in
@@ -4501,6 +4551,13 @@ impl FenceChrome {
                         title_a,
                         &secondary,
                     )?;
+                } else if !deco.up_button
+                    && let Some(ic) = custom_icon
+                {
+                    let box_r = glyph_up_square(x + 8.0, title_h);
+                    draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
+                    let icon_r = Rect::from_xywh(x - 1.0, (title_h - 18.0) * 0.5, 18.0, 18.0);
+                    crate::fence_icons::draw_custom_icon(session, bitmaps, ic, icon_r, swap_a)?;
                 } else {
                     let box_r = glyph_up_square(x + 8.0, title_h);
                     draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
@@ -4519,6 +4576,11 @@ impl FenceChrome {
                     );
                 }
                 x += TitleDeco::ICON_W;
+            } else if let Some(ic) = custom_icon {
+                let icon_r = Rect::from_xywh(x - 1.0, (title_h - 18.0) * 0.5, 18.0, 18.0);
+                crate::fence_icons::draw_custom_icon(session, bitmaps, ic, icon_r, swap_a)?;
+                x += TitleDeco::ICON_W;
+                title_w = (title_w - TitleDeco::ICON_W).max(20.0);
             }
             if deco.desktop_icon {
                 let slot = Rect::from_xywh(x - 2.0, 0.0, 20.0, title_h);
@@ -4717,7 +4779,16 @@ impl FenceChrome {
         let cy = height * 0.5;
         let morph_scale = 0.88 + 0.12 * a;
 
-        if count == 0 {
+        if let Some(ic) = tile.custom_icon {
+            let icon_side = (side * 0.62).clamp(28.0, 56.0) * morph_scale;
+            let dst = Rect::from_xywh(
+                cx - icon_side * 0.5,
+                cy - icon_side * 0.5,
+                icon_side,
+                icon_side,
+            );
+            crate::fence_icons::draw_custom_icon(session, bitmaps, ic, dst, a)?;
+        } else if count == 0 {
             // Minimalist vector folder outline for an empty fence tile.
             let fw = 30.0 * morph_scale;
             let fh = 22.0 * morph_scale;

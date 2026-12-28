@@ -1216,6 +1216,15 @@ impl App {
             Some("setFence") => self.on_set_fence(&v),
             Some("setFences") => self.on_set_fences(&v),
             Some("setNewFences") => self.on_set_new_fences(&v),
+            Some("pickFenceIcon") => {
+                if let Some(fence) = v
+                    .get("id")
+                    .and_then(|i| i.as_str())
+                    .and_then(|i| uuid::Uuid::parse_str(i).ok())
+                {
+                    self.queue.push(Command::PickFenceIcon { fence });
+                }
+            }
             // Usage statistics: a page of the navigation was shown.
             Some("page") => {
                 let name = v.get("name").and_then(|n| n.as_str());
@@ -2070,6 +2079,7 @@ impl App {
         if tools_changed {
             self.refresh_tool_views();
             self.run_due_scripts();
+            self.sync_always_on_clock();
         }
         if per_desktop_changed {
             // New fences follow the current desktop from now on: it is followed while on.

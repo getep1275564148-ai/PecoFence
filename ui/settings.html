@@ -1068,6 +1068,13 @@
         <select id="fenceTextSizeSel" data-fence="textSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：栅栏没有标题栏，按住上边缘可以拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现</div></div></div>
         <select id="fenceTitleOnHover" data-fence="titleOnHover"><option value="default">跟随常规设置</option><option value="always">始终显示</option><option value="hover">鼠标悬停时显示</option><option value="never">不显示</option></select></div>
+      <div class="card" id="fenceIconCard" style="flex-direction:column;align-items:stretch;gap:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">栅栏图标</div><div class="s">显示在 84×84 收起磁贴与展开态标题栏左侧；选默认时收起态自动显示内部缩略图</div></div></div>
+          <div class="actions"><button id="fenceIconUpload">上传图片…</button><button id="fenceIconClear">恢复默认</button></div>
+        </div>
+        <div id="fenceIconPresets" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+      </div>
       <div class="card" id="fenceLooksAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的外观</div><div class="s">把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏</div></div></div><button id="fenceLooksAllBtn">应用到所有栅栏</button></div>
       <div id="fenceLayoutGroup">
       <h3>布局</h3>
@@ -1172,6 +1179,7 @@
       <p class="page-lede">便签、时钟、天气这些小工具来自插件商店，放在栅栏里，和普通栅栏一样可以移动、吸附和收起。连不上插件商店时，已有的便签和时钟照常能用。</p>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xEA86;</span><div><div class="t">小工具</div><div class="s">关闭后，桌面上的小工具都不显示，脚本也全部停下</div><div class="s caution" id="toolsHeld" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.enabled"></div></div>
+        <div class="card child"><div class="l"><span class="ic">&#xE823;</span><div><div class="t">常现置顶时钟（内置插件）</div><div class="s">屏幕右下角无边框半透明置顶时间，支持无边框全屏游戏/视频、左键拖拽与右键切换柔白/柔黑（独占全屏受 Windows DWM 限制无法覆盖）</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.alwaysOnClock"></div></div>
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
@@ -3323,6 +3331,33 @@
     });
     renderSwatches(fenceTintSwatches, tintSel, 'fenceTint');
     renderSwatches(fenceTabColorSwatches, tabSel, 'tabColor');
+    const iconCard = document.getElementById('fenceIconCard');
+    const showIconCard = !f.tool && !(f.kind === 'inbox' && f.desktopLayout && !f.tabbed) && !batch;
+    iconCard.hidden = !showIconCard;
+    if (showIconCard) {
+      const presets = [
+        ['folder', '📁 文件夹'], ['docs', '📄 文件文档'], ['games', '🎮 游戏'],
+        ['booster', '⚡ 加速器'], ['dev', '💻 编程开发'], ['media', '🎬 影音'],
+        ['tools', '🛠️ 工具'], ['download', '⬇️ 下载'], ['cloud', '☁️ 网盘'], ['star', '⭐ 收藏'],
+      ];
+      const box = document.getElementById('fenceIconPresets');
+      box.innerHTML = '';
+      for (const [pid, label] of presets) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        const active = f.customIcon === 'preset:' + pid;
+        if (active) b.classList.add('accent');
+        b.onclick = () => setFence(f.id, 'customIcon', active ? null : 'preset:' + pid);
+        box.appendChild(b);
+      }
+      const upBtn = document.getElementById('fenceIconUpload');
+      upBtn.classList.toggle('accent', !!(f.customIcon && f.customIcon.startsWith('file:')));
+      upBtn.onclick = () => post({ type: 'pickFenceIcon', id: f.id });
+      const clrBtn = document.getElementById('fenceIconClear');
+      clrBtn.disabled = !f.customIcon;
+      clrBtn.onclick = () => setFence(f.id, 'customIcon', null);
+    }
     // 应用到所有栅栏: shown while another fence would take something, and not for 「桌面」
     // arranged like the desktop, whose plate, title and view nothing shows.
     const deskLike = f.kind === 'inbox' && f.desktopLayout && !f.tabbed;

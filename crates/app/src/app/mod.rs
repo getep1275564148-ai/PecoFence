@@ -763,6 +763,8 @@ pub struct App {
     /// Persistent dual-layer soft recycle bin store and single desktop 84×84 Master Recycle Bin tile.
     soft_bin: pecofence_core::soft_bin::SoftBinStore,
     soft_bin_tile: Option<crate::soft_bin_tile::SoftBinTile>,
+    /// Optional built-in Always-On Clock overlay plugin (enabled via Settings › Tools).
+    always_on_clock: Option<crate::always_on_clock::AlwaysOnClock>,
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
@@ -3136,6 +3138,7 @@ impl App {
             marquee_offer: None,
             soft_bin,
             soft_bin_tile: None,
+            always_on_clock: None,
             marquee_offer_leaving: None,
             offer_ask: None,
             offer_asks: 0,
@@ -3340,6 +3343,7 @@ impl App {
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
         app.ensure_soft_bin_dock();
+        app.sync_always_on_clock();
         app.sync_theme_watcher();
         // The titles and names the first fences show are laid out on a thread from here on,
         // in the fonts they will have: the fonts' files are opened there. The fonts are set
@@ -5199,6 +5203,36 @@ impl App {
             Command::SoftBinRestoreTo { ids, target_hwnd } => {
                 self.soft_bin_restore_to(&ids, target_hwnd);
             }
+            Command::AlwaysOnClockMoved { x, y } => {
+                self.state.config.settings.tools.always_on_clock_pos = Some([x, y]);
+                self.state.mark_dirty();
+                self.schedule_save();
+            }
+            Command::AlwaysOnClockResetPos => {
+                self.state.config.settings.tools.always_on_clock_pos = None;
+                self.state.mark_dirty();
+                if let Some(clk) = &self.always_on_clock {
+                    clk.reset_position();
+                }
+                self.schedule_save();
+            }
+            Command::AlwaysOnClockToggleDark => {
+                let dark = !self.state.config.settings.tools.always_on_clock_dark;
+                self.state.config.settings.tools.always_on_clock_dark = dark;
+                self.state.mark_dirty();
+                if let Some(clk) = &self.always_on_clock {
+                    clk.set_dark_text(dark);
+                }
+                self.schedule_save();
+            }
+            Command::AlwaysOnClockDisable => {
+                self.state.config.settings.tools.always_on_clock = false;
+                self.state.mark_dirty();
+                self.sync_always_on_clock();
+                self.push_settings_state();
+                self.schedule_save();
+            }
+            Command::PickFenceIcon { fence } => self.pick_fence_icon(fence),
             Command::DropInFreeFence {
                 fence,
                 from,
@@ -5810,5 +5844,30 @@ fn log_layered_covers() {
             module = %module,
             "a full-screen layered window of another program lies over the desktop"
         );
+    }
+}
+
+impl App {
+    /// Creates, updates, or tears down the built-in Always-On Clock overlay plugin
+    /// according to `settings.tools.enabled && settings.tools.always_on_clock`.
+    pub(super) fn sync_always_on_clock(&mut self) {
+        let tools = &self.state.config.settings.tools;
+        let want = tools.enabled && tools.always_on_clock;
+        if want {
+            if let Some(clk) = &self.always_on_clock {
+                clk.set_dark_text(tools.always_on_clock_dark);
+            } else {
+                match crate::always_on_clock::AlwaysOnClock::new(
+                    &self.ctx,
+                    tools.always_on_clock_dark,
+                    tools.always_on_clock_pos,
+                ) {
+                    Ok(clk) => self.always_on_clock = Some(clk),
+                    Err(e) => tracing::warn!(error = %e, "always-on clock plugin failed to start"),
+                }
+            }
+        } else if self.always_on_clock.take().is_some() {
+            tracing::info!("always-on clock plugin stopped");
+        }
     }
 }

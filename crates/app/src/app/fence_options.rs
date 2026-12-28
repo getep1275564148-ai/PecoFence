@@ -116,6 +116,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "hideWhenEmpty",
     "desktopLayout",
     "freePlacement",
+    "customIcon",
     "noteText",
     "scriptPath",
     "scriptInterval",
@@ -261,6 +262,8 @@ pub(super) enum FenceProp {
     DesktopLayout(bool),
     /// 自由摆放 (the inbox only; acts while it is arranged like the desktop).
     FreePlacement(bool),
+    /// Custom fence/folder emblem (`"preset:<id>"`, `"file:<name>"`, or `None` for default).
+    CustomIcon(Option<String>),
     Layout(ViewLayout),
     Sort(SortMode),
     Reverse(bool),
@@ -300,6 +303,7 @@ impl FenceProp {
                 | Self::HideWhenEmpty(_)
                 | Self::DesktopLayout(_)
                 | Self::FreePlacement(_)
+                | Self::CustomIcon(_)
                 | Self::Layout(_)
                 | Self::Sort(_)
                 | Self::Reverse(_)
@@ -568,6 +572,18 @@ pub(super) fn parse_fence_prop(
         "hideWhenEmpty" => FenceProp::HideWhenEmpty(as_bool()?),
         "desktopLayout" => FenceProp::DesktopLayout(as_bool()?),
         "freePlacement" => FenceProp::FreePlacement(as_bool()?),
+        "customIcon" => {
+            if value.is_null() {
+                FenceProp::CustomIcon(None)
+            } else {
+                let s = as_str(&["preset:<id>", "file:<name>"])?.trim();
+                if s.is_empty() {
+                    FenceProp::CustomIcon(None)
+                } else {
+                    FenceProp::CustomIcon(Some(s.to_string()))
+                }
+            }
+        }
         "noteText" => FenceProp::NoteText(as_str(&["<text>"])?.replace("\r\n", "\n")),
         "scriptPath" => {
             let path = as_str(&["<full path of a script>"])?;
@@ -1081,6 +1097,99 @@ impl App {
         self.schedule_save();
     }
 
+    pub(super) fn fence_icons_dir(&self) -> std::path::PathBuf {
+        self.state
+            .config_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("fence-icons")
+    }
+
+    pub(super) fn load_custom_icon(
+        &self,
+        spec: Option<&str>,
+    ) -> Option<crate::fence_window::CustomIconLoaded> {
+        let s = spec?.trim();
+        if let Some(id) = s.strip_prefix("preset:") {
+            return Some(crate::fence_window::CustomIconLoaded::Preset(
+                id.to_string(),
+            ));
+        }
+        if let Some(file) = s.strip_prefix("file:") {
+            let safe = std::path::Path::new(file).file_name()?;
+            let path = self.fence_icons_dir().join(safe);
+            match pecofence_platform::wallpaper::decode_scaled(&path, 128, 128) {
+                Ok(decoded) => {
+                    let img = std::rc::Rc::new(pecofence_render::Image {
+                        width: decoded.width,
+                        height: decoded.height,
+                        bgra: decoded.bgra,
+                    });
+                    return Some(crate::fence_window::CustomIconLoaded::Image {
+                        key: format!("ficon:{}", safe.to_string_lossy()),
+                        image: img,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "custom fence icon decode failed");
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn set_fence_custom_icon(&mut self, fence: FenceId, icon: Option<String>) {
+        self.state.set_custom_icon(fence, icon);
+        let host = self.state.host_of(fence);
+        self.apply_fence_view(host);
+        self.schedule_save();
+    }
+
+    pub(super) fn pick_fence_icon(&mut self, fence: FenceId) {
+        if self.state.fence(fence).is_none() {
+            return;
+        }
+        let owner = self.settings.as_ref().map(|s| s.hwnd());
+        let picked = match pecofence_platform::filedialog::open_file_of(
+            owner,
+            "选择自定义栅栏图标",
+            "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico",
+        ) {
+            Ok(Some(p)) => p,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "pick custom fence icon dialog failed");
+                return;
+            }
+        };
+        if let Err(e) = pecofence_platform::wallpaper::decode_scaled(&picked, 128, 128) {
+            tracing::warn!(path = %picked.display(), error = %e, "picked icon image unreadable");
+            self.toast("所选图片无法解码，请更换 PNG/JPG/ICO/WEBP 图片".to_string());
+            return;
+        }
+        let dir = self.fence_icons_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, "failed to create fence-icons dir");
+            return;
+        }
+        let ext = picked
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let file_name = format!("{}-{}.{ext}", fence, pecofence_core::now_unix());
+        let dest = dir.join(&file_name);
+        if let Err(e) = std::fs::copy(&picked, &dest) {
+            tracing::warn!(error = %e, "failed to copy custom fence icon");
+            self.toast("复制自定义图标失败".to_string());
+            return;
+        }
+        self.set_fence_custom_icon(fence, Some(format!("file:{file_name}")));
+        self.push_settings_state();
+    }
+
     pub(super) fn set_fence_open_folders_inside(&mut self, fence: FenceId, on: bool) {
         self.state.set_open_folders_inside(fence, on);
         self.apply_portal_deco(self.state.host_of(fence));
@@ -1314,6 +1423,7 @@ impl App {
             obj.insert("glassRefraction".into(), serde_json::json!(glass_refraction));
             obj.insert("glassRim".into(), serde_json::json!(glass_rim));
             obj.insert("cornerRadius".into(), serde_json::json!(corner_radius));
+            obj.insert("customIcon".into(), serde_json::json!(f.custom_icon));
         }
         out
     }
@@ -1668,6 +1778,7 @@ impl App {
             FenceProp::FreePlacement(on) => {
                 self.set_fence_free_placement(fence, on, "settings or CLI")
             }
+            FenceProp::CustomIcon(icon) => self.set_fence_custom_icon(fence, icon),
             FenceProp::Layout(layout) => {
                 // Same steps as the fence menu's 视图 items.
                 self.state.set_layout(fence, layout);

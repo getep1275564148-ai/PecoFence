@@ -479,6 +479,7 @@ impl App {
                 && shown.free_placement)
                 .then(|| shown.desktop_cells.clone());
             w.set_fence_free(fence_free);
+            w.set_custom_icon(self.load_custom_icon(shown.custom_icon.as_deref()));
             w.set_auto_height(f.view.auto_height);
             if w.is_rolled() != f.rolled_up {
                 w.set_rolled(f.rolled_up);

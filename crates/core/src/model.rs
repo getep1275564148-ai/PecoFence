@@ -472,6 +472,15 @@ pub struct ToolSettings {
     /// 0.5.6 opens for every box.
     #[serde(default = "default_true")]
     pub own_editor: bool,
+    /// Built-in Always-On Clock overlay plugin (borderless transparent topmost clock in bottom-right).
+    #[serde(default)]
+    pub always_on_clock: bool,
+    /// Always-On Clock text theme: false = soft white (#E6E6E6), true = soft black (#1C1C1E).
+    #[serde(default)]
+    pub always_on_clock_dark: bool,
+    /// Persisted custom screen position `[x, y]` of the Always-On Clock after dragging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_on_clock_pos: Option<[i32; 2]>,
 }
 
 impl Default for ToolSettings {
@@ -483,6 +492,9 @@ impl Default for ToolSettings {
             everything: false,
             allow_system: false,
             own_editor: true,
+            always_on_clock: false,
+            always_on_clock_dark: false,
+            always_on_clock_pos: None,
         }
     }
 }
@@ -1780,6 +1792,10 @@ pub struct Fence {
     /// Folder portal: hide the folder glyph before the title.
     #[serde(default)]
     pub hide_title_icon: bool,
+    /// Optional custom fence/folder emblem: `"preset:<id>"` (built-in vector icon) or
+    /// `"file:<filename>"` (user-uploaded image stored in `<config>\fence-icons\`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_icon: Option<String>,
     /// No window while it holds no items (为空时自动隐藏; a portal only at its root folder, a
     /// tab or a host of tabs never); the next item to land in it brings it back at its saved
     /// spot.
@@ -1881,6 +1897,7 @@ impl Fence {
             portal_navigate: true,
             open_folders_inside: false,
             hide_title_icon: false,
+            custom_icon: None,
             hide_when_empty: false,
             expand_upward: false,
             raise_on_hover: false,

@@ -71,6 +71,32 @@ pub(super) fn nth_not_in(own: &[usize], rank: usize) -> usize {
     i
 }
 
+/// Resolved custom emblem for a fence (built-in vector preset or uploaded image bitmap).
+#[derive(Clone)]
+pub enum CustomIconLoaded {
+    Preset(String),
+    Image { key: String, image: Rc<Image> },
+}
+
+impl CustomIconLoaded {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Preset(id) => id.as_str(),
+            Self::Image { key, .. } => key.as_str(),
+        }
+    }
+
+    pub fn as_render(&self) -> pecofence_render::fence_icons::CustomFenceIcon<'_> {
+        match self {
+            Self::Preset(id) => pecofence_render::fence_icons::CustomFenceIcon::Preset(id.as_str()),
+            Self::Image { key, image } => pecofence_render::fence_icons::CustomFenceIcon::Image {
+                key: key.as_str(),
+                image: image.as_ref(),
+            },
+        }
+    }
+}
+
 /// What a plugin fence takes dropped on it (`drop` in its manifest): files (folders too for a
 /// launcher), text, links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -883,6 +909,9 @@ pub struct FenceViewState {
     /// Free grid-slot placement inside a normal (non-bare) fence (`Fence::free_placement`):
     /// maps each item to its `[col, row]` grid cell inside the fence's own content area.
     pub(super) fence_free: Option<BTreeMap<ItemId, [u16; 2]>>,
+    /// Optional custom fence/folder emblem (preset or uploaded image) shown on the 84×84
+    /// collapsed tile and on the left side of the expanded title bar.
+    pub(super) custom_icon: Option<CustomIconLoaded>,
     /// The icons selected when a rectangle drawn on the desktop started (kept with Ctrl or
     /// Shift); None while no rectangle is drawn.
     pub(super) desktop_band_base: Option<HashSet<usize>>,

@@ -424,6 +424,7 @@ impl FenceWindow {
             desktop_free: None,
             desktop_free_sent: None,
             fence_free: None,
+            custom_icon: None,
             desktop_band_base: None,
             desktop_band_invert: false,
             desktop_shape_for: None,
@@ -4685,6 +4686,21 @@ impl FenceWindow {
                 } else if v.tile_rolled_active() {
                     let _ = v.redraw_chrome_only();
                 }
+            }
+        });
+    }
+
+    /// Sets or clears the custom fence/folder emblem (preset vector icon or uploaded image).
+    pub fn set_custom_icon(&self, icon: Option<super::state::CustomIconLoaded>) {
+        self.with_view(|v| {
+            let same = match (&v.custom_icon, &icon) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.key() == b.key(),
+                _ => false,
+            };
+            if !same {
+                v.custom_icon = icon;
+                let _ = v.redraw_chrome_only();
             }
         });
     }

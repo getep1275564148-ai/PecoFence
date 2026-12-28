@@ -1586,7 +1586,9 @@ impl FenceViewState {
         } else {
             title
         };
+        let custom_icon = self.custom_icon.clone();
         let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
+            let icon_ref = custom_icon.as_ref().map(|c| c.as_render());
             if let Some((ref tile_items, tile_alpha)) = tile_preview {
                 let mini_icons: Vec<pecofence_render::fence_chrome::MiniTileIcon<'_>> = tile_items
                     .iter()
@@ -1609,6 +1611,7 @@ impl FenceViewState {
                     style,
                     pecofence_render::fence_chrome::MiniTileDraw {
                         icons: &mini_icons,
+                        custom_icon: icon_ref,
                         alpha: tile_alpha,
                         hover: state.hover,
                         title: &title,
@@ -1616,7 +1619,7 @@ impl FenceViewState {
                 )?;
                 return Ok(());
             }
-            chrome.draw(
+            chrome.draw_with_icon(
                 session,
                 &mut bitmaps.borrow_mut(),
                 &theme,
@@ -1638,6 +1641,7 @@ impl FenceViewState {
                 deco,
                 state,
                 style,
+                icon_ref,
             )?;
             // Not on a title row that is folded away (「鼠标悬停时才显示标题栏」).
             if title_focus && (rolled || state.title > 0.0) {

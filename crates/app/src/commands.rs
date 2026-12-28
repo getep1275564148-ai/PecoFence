@@ -792,6 +792,21 @@ pub enum Command {
         ids: Vec<uuid::Uuid>,
         target_hwnd: Option<HWND>,
     },
+    /// Persist the dragged position of the Always-On Clock overlay plugin.
+    AlwaysOnClockMoved {
+        x: i32,
+        y: i32,
+    },
+    /// Reset the Always-On Clock overlay back to the bottom-right corner of the work area.
+    AlwaysOnClockResetPos,
+    /// Toggle Always-On Clock text theme between soft white and soft black.
+    AlwaysOnClockToggleDark,
+    /// Disable the Always-On Clock overlay plugin from its context menu.
+    AlwaysOnClockDisable,
+    /// Open native Windows image picker to upload a custom icon for a fence/folder.
+    PickFenceIcon {
+        fence: FenceId,
+    },
     /// Free grid-slot drop inside a normal fence (`freePlacement = true`): moves items if they
     /// came from another fence, stores their non-overlapping `[col, row]` cells, and glides them
     /// smoothly into place.

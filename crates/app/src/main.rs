@@ -3,6 +3,7 @@
 // `init_logging`).
 #![windows_subsystem = "windows"]
 
+mod always_on_clock;
 mod anchor;
 mod app;
 mod commands;

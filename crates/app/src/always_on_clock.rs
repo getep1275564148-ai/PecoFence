@@ -7,7 +7,7 @@
 
 use crate::commands::{Command, CommandQueue};
 use crate::fence_window::FenceContext;
-use pecofence_platform::menu::PopupMenu;
+use pecofence_platform::tray::PopupMenu;
 use pecofence_platform::window::{ClassOptions, Window, WindowBuilder, WindowClass, style};
 use pecofence_platform::{HWND, POINT, Result, monitors, msg, window};
 use pecofence_render::{
@@ -34,7 +34,7 @@ struct DragState {
 struct ClockView {
     hwnd: HWND,
     panel: Panel,
-    stack: RenderStack,
+    stack: Rc<RenderStack>,
     format: TextFormat,
     dpi: u32,
     w_px: i32,
@@ -86,14 +86,25 @@ impl ClockView {
             }
         };
         let fmt = &self.format;
-        let _ = self.panel.draw(self.dpi, |s, wd, hd| {
-            s.clear(ColorF::TRANSPARENT);
-            let brush = s.create_solid_brush(color)?;
-            let rect = Rect::from_xywh(0.0, 0.0, wd, hd);
-            s.draw_text(text, fmt, &rect, &brush);
-            Ok(())
-        });
-        let _ = self.stack.commit();
+        let ok = !matches!(
+            self.panel.draw(self.dpi, |s, wd, hd| {
+                s.clear(ColorF::TRANSPARENT);
+                let brush = s.create_solid_brush(color)?;
+                let rect = Rect::from_xywh(0.0, 0.0, wd, hd);
+                s.draw_text(text, fmt, &rect, &brush);
+                Ok(())
+            }),
+            Ok(false)
+        );
+        if !ok && self.panel.recreate(&self.stack).is_ok() {
+            let _ = self.panel.draw(self.dpi, |s, wd, hd| {
+                s.clear(ColorF::TRANSPARENT);
+                let brush = s.create_solid_brush(color)?;
+                let rect = Rect::from_xywh(0.0, 0.0, wd, hd);
+                s.draw_text(text, fmt, &rect, &brush);
+                Ok(())
+            });
+        }
     }
 
     fn tick(&mut self, force_redraw: bool) {

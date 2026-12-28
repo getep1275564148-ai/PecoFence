@@ -247,11 +247,11 @@ pub struct DockRenderer {
 
 impl DockRenderer {
     pub fn new(locale: &str) -> Result<Self> {
-        let tip_fmt = TextFormat::with_locale(font_text(), 12.0, FontWeight::SEMI_BOLD, locale)?
+        let tip_fmt = TextFormat::with_locale(font_text(), 12.0, FontWeight(600), locale)?
             .with_alignment(TextAlignment::Center)
             .with_paragraph_alignment(ParagraphAlignment::Center)
             .with_word_wrapping(WordWrapping::NoWrap);
-        let hint_fmt = TextFormat::with_locale(font_text(), 12.5, FontWeight::MEDIUM, locale)?
+        let hint_fmt = TextFormat::with_locale(font_text(), 12.5, FontWeight(500), locale)?
             .with_alignment(TextAlignment::Center)
             .with_paragraph_alignment(ParagraphAlignment::Center)
             .with_word_wrapping(WordWrapping::NoWrap);

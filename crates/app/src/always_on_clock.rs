@@ -138,11 +138,11 @@ impl AlwaysOnClock {
     ) -> Result<Self> {
         let probe = saved_pos.unwrap_or([0, 0]);
         let mon = monitors::query(monitors::monitor_from_point(probe[0], probe[1]));
-        let dpi = mon.map(|m| m.dpi.max(96)).unwrap_or(96);
+        let dpi = mon.as_ref().map(|m| m.dpi.max(96)).unwrap_or(96);
         let scale = dpi as f32 / 96.0;
         let w_px = (CLOCK_W_DIP * scale).round() as i32;
         let h_px = (CLOCK_H_DIP * scale).round() as i32;
-        let work = mon.map(|m| m.work_area).unwrap_or(pecofence_platform::RECT {
+        let work = mon.as_ref().map(|m| m.work_area).unwrap_or(pecofence_platform::RECT {
             left: 0,
             top: 0,
             right: 1920,

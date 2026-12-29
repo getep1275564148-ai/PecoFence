@@ -969,6 +969,8 @@
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">收起为 84×84 迷你图标磁贴</div><div class="s">普通栅栏收起后变为液态玻璃方圆磁贴并预览内部图标，平时无文字干扰，悬停浮现名称，单击或悬停丝滑展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.tileRolled"></div></div>
+      <div class="card child"><div class="l"><div><div class="t">磁贴图标下方常驻显示名称</div><div class="s">关闭时仅悬停淡入柔和名称；开启后在每个 84×84 收起磁贴的图标下方始终显示柔和名称，方便一眼识别</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.tileShowLabel"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8A7;</span><div><div class="t">点击桌面空白处收起所有栅栏</div><div class="s">单击桌面空白区域即可将所有已展开的普通文件夹栅栏与回收站面板一键平滑收起（不影响双击隐藏与框选新建栅栏）</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.clickDesktopToRollUp"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE73F;</span><div><div class="t">收起时缩到标题的宽度</div><div class="s">收起的栅栏只有名称或标签页那么宽，展开后恢复原来的宽度</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.compactRolled"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
       <h3>标题栏与标签页</h3>
@@ -1188,6 +1190,7 @@
         <div class="card child"><div class="l"><div><div class="t">Dock 悬停波浪放大</div><div class="s">鼠标滑过 Dock 图标时呈现平滑抛物线放大动效，静止时零 CPU 占用</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.dockMagnify"></div></div>
         <div class="card child"><div class="l"><div><div class="t">Dock 悬浮在所有窗口之上</div><div class="s">关闭时仅贴附于桌面层并防 Win+D 隐藏；开启后始终置顶便于随时切换常用软件</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.dockTopmost"></div></div>
         <div class="card child"><div class="l"><div><div class="t">固定 Dock 位置（防误拖）</div><div class="s">开启后隐藏两端抓手并锁定 Dock 栏位置，防止突然误拖弄乱布局；关闭时可自由拖动并自动吸附居中参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.dockLocked"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">合并软回收站到 Dock 栏右侧</div><div class="s">开启后隐藏独立桌面回收站磁贴，在 Dock 最右侧（垂直 Dock 为最底端）整合软回收站，支持直接拖入软删与完整回收动效</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.dockMergeRecycleBin"></div></div>
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>

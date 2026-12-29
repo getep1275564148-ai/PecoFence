@@ -1935,8 +1935,13 @@ impl App {
             .behavior
             .tile_rolled
             .set(new.roll_up.tile_rolled);
+        self.ctx
+            .behavior
+            .tile_show_label
+            .set(new.roll_up.tile_show_label);
         if new.roll_up.compact_rolled != old.roll_up.compact_rolled
             || new.roll_up.tile_rolled != old.roll_up.tile_rolled
+            || new.roll_up.tile_show_label != old.roll_up.tile_show_label
             || (new.roll_up.compact_rolled
                 && new.roll_up.hide_count_and_chevron != old.roll_up.hide_count_and_chevron)
         {
@@ -2081,6 +2086,7 @@ impl App {
             self.run_due_scripts();
             self.sync_always_on_clock();
             self.sync_dock_bar();
+            self.ensure_soft_bin_dock();
         }
         if per_desktop_changed {
             // New fences follow the current desktop from now on: it is followed while on.

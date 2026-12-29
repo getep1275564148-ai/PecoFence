@@ -2966,6 +2966,9 @@ impl App {
                 ),
                 compact_rolled: std::cell::Cell::new(state.config.settings.roll_up.compact_rolled),
                 tile_rolled: std::cell::Cell::new(state.config.settings.roll_up.tile_rolled),
+                tile_show_label: std::cell::Cell::new(
+                    state.config.settings.roll_up.tile_show_label,
+                ),
                 wheel_lines: std::cell::Cell::new(sysparams::wheel_scroll_lines()),
                 drag_beside: std::cell::RefCell::new(None),
                 single_click: std::cell::Cell::new(
@@ -5287,6 +5290,15 @@ impl App {
                 self.push_settings_state();
                 self.schedule_save();
             }
+            Command::DockToggleMergeRecycleBin => {
+                let on = !self.state.config.settings.tools.dock_merge_recycle_bin;
+                self.state.config.settings.tools.dock_merge_recycle_bin = on;
+                self.state.mark_dirty();
+                self.sync_dock_bar();
+                self.ensure_soft_bin_dock();
+                self.push_settings_state();
+                self.schedule_save();
+            }
             Command::PickFenceIcon { fence } => self.pick_fence_icon(fence),
             Command::DropInFreeFence {
                 fence,
@@ -5938,6 +5950,7 @@ impl App {
             topmost: tools.dock_topmost,
             locked: tools.dock_locked,
             custom_pos: tools.dock_pos,
+            merge_recycle_bin: tools.dock_merge_recycle_bin,
         };
         if want {
             let need_recreate = self
@@ -5949,6 +5962,7 @@ impl App {
             }
             if let Some(dock) = &self.dock_bar {
                 dock.update_config(cfg);
+                dock.set_recycle_count(self.soft_bin.entries().len());
             } else {
                 let store_path = self
                     .state
@@ -5956,8 +5970,9 @@ impl App {
                     .parent()
                     .map(|p| p.join("dock.json"))
                     .unwrap_or_else(|| std::path::PathBuf::from("dock.json"));
-                let look = self.compute_soft_bin_look();
-                match crate::dock_bar::DockBar::new(&self.ctx, store_path, cfg, look) {
+                let look = self.compute_dock_look();
+                let bin_count = self.soft_bin.entries().len();
+                match crate::dock_bar::DockBar::new(&self.ctx, store_path, cfg, look, bin_count) {
                     Ok(dock) => self.dock_bar = Some(dock),
                     Err(e) => tracing::warn!(error = %e, "liquid glass dock plugin failed to start"),
                 }

@@ -820,6 +820,8 @@ pub enum Command {
     DockResetPos,
     /// Toggle locking the Liquid Glass Dock bar's position against accidental dragging.
     DockToggleLocked,
+    /// Toggle merging the Master Soft Recycle Bin into the right/bottom end of the Dock bar.
+    DockToggleMergeRecycleBin,
     /// Open native Windows image picker to upload a custom icon for a fence/folder.
     PickFenceIcon {
         fence: FenceId,

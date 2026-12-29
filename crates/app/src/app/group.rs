@@ -267,6 +267,46 @@ impl App {
                 self.name_after_menu = Some(Instant::now() + super::fences::MENU_PLACE_FOR);
                 self.name_edit_waits = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
+            MarqueeEvent::DesktopClicked => self.on_desktop_blank_click(),
+        }
+    }
+
+    /// Rolls up all currently expanded normal fences (and hides the expanded SoftBin panel)
+    /// when「点击桌面空白处收起所有栅栏」is enabled.
+    fn on_desktop_blank_click(&mut self) {
+        if !self.state.config.settings.roll_up.click_desktop_to_roll_up {
+            return;
+        }
+        let open_hosts: Vec<FenceId> = self
+            .fences
+            .iter()
+            .filter_map(|(&id, w)| {
+                if w.is_desktop_arranged() || w.dock().is_some() || !self.on_current_desktop(id) {
+                    return None;
+                }
+                let is_soft_bin = self
+                    .state
+                    .fence(id)
+                    .is_some_and(|f| f.tool == Some(pecofence_core::FenceTool::SoftBin));
+                if is_soft_bin {
+                    return w.is_visible().then_some(id);
+                }
+                let is_other_tool = self.state.fence(id).is_some_and(|f| f.tool.is_some());
+                if is_other_tool {
+                    return None;
+                }
+                (!w.is_rolled()).then_some(id)
+            })
+            .collect();
+        if open_hosts.is_empty() {
+            return;
+        }
+        tracing::info!(
+            count = open_hosts.len(),
+            "desktop blank click: rolling up all open fences"
+        );
+        for id in open_hosts {
+            self.set_roll(id, true);
         }
     }
 

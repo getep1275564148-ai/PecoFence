@@ -437,6 +437,8 @@ pub enum MarqueeEvent {
     /// The right button came up on the bare desktop, at this point: Windows' desktop menu opens
     /// there.
     MenuAt(POINT),
+    /// A plain left-click (press + release without marquee drag) landed on empty desktop space.
+    DesktopClicked,
 }
 
 fn marquee_rect(a: POINT, b: POINT) -> RECT {
@@ -3509,6 +3511,9 @@ impl DesktopAnchor {
             return;
         };
         if !std::mem::take(&mut self.quick.marquee_live) {
+            if !self.quick.fences_hidden && !self.windows_desktop {
+                self.emit_marquee(MarqueeEvent::DesktopClicked);
+            }
             return;
         }
         self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);

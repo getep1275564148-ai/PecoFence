@@ -39,9 +39,9 @@ pub const SOFT_BIN_TILE_CLASS: &str = "PecoFence.SoftBinTile";
 /// Posted from `shadow::set_drag` when icon/file drag state toggles so the single 84×84 Master
 /// Recycle Bin subtly cues the user without spawning a duplicate floating trash dock.
 const WM_TILE_DRAG: u32 = msg::WM_APP + 77;
-/// Lightweight 280 ms GPU elastic "gulp" animation timer when items land in the bin (0% CPU at rest).
+/// Lightweight 420 ms GPU elastic "gulp" animation timer when items land in the bin (0% CPU at rest).
 const TIMER_TILE_GULP: usize = 71;
-const GULP_DURATION: Duration = Duration::from_millis(280);
+const GULP_DURATION: Duration = Duration::from_millis(420);
 
 thread_local! {
     static TILE_HWND: Cell<isize> = const { Cell::new(0) };
@@ -96,13 +96,7 @@ impl TileView {
         let Some(started) = self.gulp_started else {
             return 0.0;
         };
-        let t = (started.elapsed().as_secs_f32() / GULP_DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        // Quick bright peak in the first 90ms, smooth fade-out through 280ms.
-        if t < 0.25 {
-            t / 0.25
-        } else {
-            (1.0 - (t - 0.25) / 0.75).max(0.0)
-        }
+        (started.elapsed().as_secs_f32() / GULP_DURATION.as_secs_f32()).clamp(0.0, 1.0)
     }
 
     fn draw(&mut self) -> bool {

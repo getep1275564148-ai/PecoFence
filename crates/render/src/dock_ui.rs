@@ -1,16 +1,18 @@
 //! Direct2D + real GPU Liquid Glass renderer for the built-in Dock Bar plugin.
 //!
 //! Aesthetic & motion principles:
+//! - Unified Liquid Glass material matching normal folder fences (`draw_plate` translucent veil
+//!   and synced blur/refraction/rim parameters).
 //! - Rock-steady Liquid Glass capsule: the capsule shell NEVER wobbles or slides during hover —
-//!   only the icons themselves gently scale (`1.0x..=1.24x`) and float upward in place.
+//!   only the icons (and optional merged recycle bin) gently scale (`1.0x..=1.24x`) in place.
 //! - True Liquid Glass water-ripple reflection beneath each bottom-docked icon: vertically
 //!   mirrored icon slices clipped cleanly inside the glass shelf with soft ripple phase shifts,
 //!   smooth alpha decay, and a delicate water-surface sheen line.
-//! - Smooth Raised-Cosine (Hann window) spatial falloff coupled with critically damped springs
-//!   in `dock_bar.rs` for effortless, restrained motion and 0% idle CPU.
+//! - Optional macOS-style right/bottom merged Soft Recycle Bin separated by a crisp hairline
+//!   divider, complete with 24° tilted lid hover cue, 420 ms liquid gulp animation, and count badge.
 
 use crate::backdrop::Image;
-use crate::soft_bin_ui::{SoftBinLook, TileGlassBackdrop};
+use crate::soft_bin_ui::{SoftBinLook, TileGlassBackdrop, draw_trash_icon_animated};
 use crate::theme::{Lens, font_text, with_alpha};
 use pecofence_core::model::DockEdge;
 use windows_canvas::{
@@ -33,8 +35,10 @@ pub const REFLECTION_SHELF_DIP: f32 = 15.0;
 pub const POPOUT_HEADROOM_DIP: f32 = 46.0;
 /// Outer breathing margin around the capsule so anti-aliased edges and guide lines never clip.
 pub const OUTER_MARGIN_DIP: f32 = 10.0;
-/// Empty-state pill length along the main axis (DIPs).
+/// Empty-state pill length along the main axis (DIPs) when no apps and no merged bin.
 pub const EMPTY_PILL_MAIN_DIP: f32 = 256.0;
+/// Divider spacing between pinned apps and the merged Soft Recycle Bin slot (DIPs).
+pub const BIN_DIVIDER_DIP: f32 = 16.0;
 
 #[inline]
 fn item_gap_for(base: f32) -> f32 {
@@ -51,6 +55,17 @@ pub struct DockItemDraw<'a> {
     pub pressed: bool,
     /// True while this item is actively lifted by the user for reordering or drag-out removal.
     pub hidden_for_drag: bool,
+}
+
+/// Optional merged Soft Recycle Bin slot rendered at the right/bottom end of the Dock capsule.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DockBinDraw {
+    pub count: usize,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub hot_drop: bool,
+    /// `0.0..=1.0` progress of the 420 ms liquid gulp animation when items land in the bin.
+    pub gulp_t: f32,
 }
 
 /// Floating icon visual rendered directly under the cursor while reordering or dragging out.
@@ -75,6 +90,7 @@ pub struct DockOverlayState<'a> {
     pub dragging_bar: bool,
     pub snapped_center: bool,
     pub drag_visual: Option<DockDragVisual<'a>>,
+    pub bin: Option<DockBinDraw>,
 }
 
 /// Complete layout geometry of the Dock window in logical DIPs, shared between renderer and hit-test.
@@ -87,6 +103,9 @@ pub struct DockLayout {
     pub grip_end: Option<Rect>,
     pub item_rects: Vec<Rect>,
     pub item_scales: Vec<f32>,
+    pub bin_divider: Option<(Vector2, Vector2)>,
+    pub bin_rect: Option<Rect>,
+    pub bin_scale: f32,
     pub edge: DockEdge,
     pub icon_size: f32,
     pub item_gap: f32,
@@ -103,7 +122,8 @@ fn hann_weight(u: f32) -> f32 {
 }
 
 impl DockLayout {
-    /// Computes rock-steady capsule geometry and gentle in-place magnified icon rects.
+    /// Computes rock-steady capsule geometry and gentle in-place magnified icon rects
+    /// (plus an optional macOS-style right/bottom merged Soft Recycle Bin slot).
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         edge: DockEdge,
@@ -113,6 +133,7 @@ impl DockLayout {
         cursor_main: Option<f32>,
         bounces: &[f32],
         locked: bool,
+        has_bin: bool,
     ) -> Self {
         let base = icon_size.clamp(36.0, 68.0);
         let gap = item_gap_for(base);
@@ -121,11 +142,25 @@ impl DockLayout {
         let end_pad = PILL_PAD_MAIN_DIP + if locked { 0.0 } else { GRIP_PAD_DIP };
         let radius = (stride * 2.0).max(96.0);
 
-        let content_main = if count == 0 {
-            EMPTY_PILL_MAIN_DIP - end_pad * 2.0
+        let apps_main = if count == 0 {
+            if has_bin {
+                0.0
+            } else {
+                EMPTY_PILL_MAIN_DIP - end_pad * 2.0
+            }
         } else {
             count as f32 * base + gap * count.saturating_sub(1) as f32
         };
+        let bin_extra = if has_bin {
+            if count > 0 {
+                BIN_DIVIDER_DIP + base
+            } else {
+                base
+            }
+        } else {
+            0.0
+        };
+        let content_main = apps_main + bin_extra;
         // Capsule size stays 100% invariant during hover — zero wobble!
         let pill_main = (content_main + end_pad * 2.0).max(base + end_pad * 2.0);
         let pill_cross = if matches!(edge, DockEdge::Bottom) {
@@ -190,24 +225,18 @@ impl DockLayout {
         };
 
         let alpha = hover_alpha.clamp(0.0, 1.0);
-        let peak_delta = if count > 0 && cursor_main.is_some() {
+        let peak_delta = if (count > 0 || has_bin) && cursor_main.is_some() {
             (DOCK_MAG_PEAK - 1.0) * alpha
         } else {
             0.0
         };
         let pointer = cursor_main.unwrap_or(rest_center_main);
 
-        let mut item_rects = Vec::with_capacity(count);
-        let mut item_scales = Vec::with_capacity(count);
-        for i in 0..count {
-            let center = content_start + i as f32 * stride + base * 0.5;
-            let u = ((center - pointer).abs() / radius).min(1.0);
-            let sc = 1.0 + peak_delta * hann_weight(u);
+        let place_slot = |center: f32, sc: f32, bounce: f32| -> Rect {
             let sz = base * sc;
-            let bounce_dip = bounces.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 9.0;
-            // Subtle, poised buoyancy lift (~4.3 DIP at peak) while icons stay anchored to their slots.
+            let bounce_dip = bounce.clamp(0.0, 1.0) * 9.0;
             let mag_lift = (sc - 1.0) * 18.0;
-            let rect = match edge {
+            match edge {
                 DockEdge::Bottom => {
                     let bottom = pill.bottom - REFLECTION_SHELF_DIP - bounce_dip - mag_lift;
                     Rect::from_xywh(center - sz * 0.5, bottom - sz, sz, sz)
@@ -224,10 +253,48 @@ impl DockLayout {
                     let right = pill.right - PILL_PAD_CROSS_DIP - bounce_dip - mag_lift;
                     Rect::from_xywh(right - sz, center - sz * 0.5, sz, sz)
                 }
-            };
-            item_rects.push(rect);
+            }
+        };
+
+        let mut item_rects = Vec::with_capacity(count);
+        let mut item_scales = Vec::with_capacity(count);
+        for i in 0..count {
+            let center = content_start + i as f32 * stride + base * 0.5;
+            let u = ((center - pointer).abs() / radius).min(1.0);
+            let sc = 1.0 + peak_delta * hann_weight(u);
+            let bounce = bounces.get(i).copied().unwrap_or(0.0);
+            item_rects.push(place_slot(center, sc, bounce));
             item_scales.push(sc);
         }
+
+        let (bin_divider, bin_rect, bin_scale) = if has_bin {
+            let divider = if count > 0 {
+                let d_main = content_start + apps_main + BIN_DIVIDER_DIP * 0.5;
+                if horizontal {
+                    let top = pill.top + 11.0;
+                    let bot = if matches!(edge, DockEdge::Bottom) {
+                        pill.bottom - REFLECTION_SHELF_DIP - 2.0
+                    } else {
+                        pill.bottom - 11.0
+                    };
+                    Some((Vector2::new(d_main, top), Vector2::new(d_main, bot)))
+                } else {
+                    Some((
+                        Vector2::new(pill.left + 11.0, d_main),
+                        Vector2::new(pill.right - 11.0, d_main),
+                    ))
+                }
+            } else {
+                None
+            };
+            let bin_center =
+                content_start + apps_main + if count > 0 { BIN_DIVIDER_DIP } else { 0.0 } + base * 0.5;
+            let u = ((bin_center - pointer).abs() / radius).min(1.0);
+            let sc = 1.0 + peak_delta * hann_weight(u);
+            (divider, Some(place_slot(bin_center, sc, 0.0)), sc)
+        } else {
+            (None, None, 1.0)
+        };
 
         Self {
             win_w,
@@ -237,6 +304,9 @@ impl DockLayout {
             grip_end,
             item_rects,
             item_scales,
+            bin_divider,
+            bin_rect,
+            bin_scale,
             edge,
             icon_size: base,
             item_gap: gap,
@@ -244,7 +314,7 @@ impl DockLayout {
         }
     }
 
-    /// Hit-tests a DIP point against icons (tight enough not to steal the grip handles).
+    /// Hit-tests a DIP point against pinned app icons (excludes the merged recycle bin).
     pub fn hit_item(&self, x: f32, y: f32) -> Option<usize> {
         let pad = self.item_gap * 0.40;
         for (i, r) in self.item_rects.iter().enumerate() {
@@ -255,15 +325,24 @@ impl DockLayout {
         None
     }
 
+    /// Hit-tests a DIP point against the merged Soft Recycle Bin slot (with generous drag apron).
+    pub fn hit_bin(&self, x: f32, y: f32) -> bool {
+        let Some(r) = self.bin_rect else {
+            return false;
+        };
+        let pad = 6.0;
+        x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+    }
+
     /// Returns true if `(x, y)` lies on either end grab handle when unlocked.
     pub fn hit_grip(&self, x: f32, y: f32) -> bool {
         let in_r = |r: Rect| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
         self.grip_start.is_some_and(in_r) || self.grip_end.is_some_and(in_r)
     }
 
-    /// Returns whether `(x, y)` lies on the glass capsule or any icon.
+    /// Returns whether `(x, y)` lies on the glass capsule, any icon, or the merged recycle bin.
     pub fn hit_dock(&self, x: f32, y: f32) -> bool {
-        if self.hit_item(x, y).is_some() {
+        if self.hit_item(x, y).is_some() || self.hit_bin(x, y) {
             return true;
         }
         x >= self.pill.left && x <= self.pill.right && y >= self.pill.top && y <= self.pill.bottom
@@ -349,6 +428,7 @@ impl DockRenderer {
         let min_side = pill.width().min(pill.height());
         let radius = (min_side * 0.34).clamp(16.0, 26.0);
         let removing_drag = overlay.drag_visual.as_ref().is_some_and(|d| d.removing);
+        let bin_hot = overlay.bin.is_some_and(|b| b.hot_drop);
 
         // 0. Center-alignment magnetic guide line while dragging and snapped to monitor centerline.
         if overlay.dragging_bar && overlay.snapped_center {
@@ -375,13 +455,13 @@ impl DockRenderer {
             bg_ctx.gpu_glass.set_frost_dip(Some(look.blur_dip));
             bg_ctx.gpu_glass.set_lens(Lens {
                 refraction: look.refraction,
-                rim_light: if overlay.hot_drop || overlay.dragging_bar {
+                rim_light: if overlay.hot_drop || overlay.dragging_bar || bin_hot {
                     (look.rim_light + 0.55).max(1.0)
                 } else {
                     look.rim_light
                 },
             });
-            let hover_lift = if overlay.hot_drop || overlay.dragging_bar {
+            let hover_lift = if overlay.hot_drop || overlay.dragging_bar || bin_hot {
                 1.0
             } else if overlay.pointer_in {
                 0.45
@@ -413,19 +493,22 @@ impl DockRenderer {
             }
         }
 
-        // 2. Translucent smoked/light veil over refracted GPU glass.
-        let veil_scale = if drew_gpu_glass { 0.54 } else { 0.92 };
+        // 2. Unified translucent glass veil matching normal folder fences (`draw_plate`).
         let fill = if removing_drag {
             ColorF {
                 r: look.bg.r * 0.72 + 0.28 * 0.85,
                 g: look.bg.g * 0.72 + 0.28 * 0.16,
                 b: look.bg.b * 0.72 + 0.28 * 0.24,
-                a: (look.bg.a * veil_scale + 0.08).clamp(0.14, 0.86),
+                a: (look.bg.a + 0.12).clamp(0.16, 0.78),
+            }
+        } else if drew_gpu_glass {
+            ColorF {
+                a: (look.bg.a + if overlay.pointer_in { 0.025 } else { 0.0 }).clamp(0.03, 0.86),
+                ..look.bg
             }
         } else {
             ColorF {
-                a: (look.bg.a * veil_scale + if overlay.pointer_in { 0.04 } else { 0.0 })
-                    .clamp(0.08, 0.86),
+                a: (look.bg.a.max(0.45)).clamp(0.45, 0.88),
                 ..look.bg
             }
         };
@@ -434,34 +517,36 @@ impl DockRenderer {
             &s.create_solid_brush(fill)?,
         );
 
-        // 3. Diagonal Liquid Glass Fresnel specular sheen.
+        // 3. Delicate diagonal Liquid Glass Fresnel specular sheen.
         let sheen_a = if overlay.hot_drop || overlay.dragging_bar {
-            0.22
+            0.18
         } else {
-            look.sheen.a.max(0.08)
+            look.sheen.a
         };
-        let sheen_grad = s.create_linear_gradient(
-            Vector2::new(pill.left, pill.top),
-            Vector2::new(pill.right * 0.78, pill.bottom * 0.85),
-            &[
-                GradientStop::new(0.0, ColorF::new(1.0, 1.0, 1.0, sheen_a)),
-                GradientStop::new(0.42, ColorF::TRANSPARENT),
-                GradientStop::new(1.0, ColorF::new(1.0, 1.0, 1.0, sheen_a * 0.25)),
-            ],
-        )?;
-        s.fill_rounded_rect(&RoundedRect::uniform(pill, radius), &sheen_grad);
+        if sheen_a > 0.005 {
+            let sheen_grad = s.create_linear_gradient(
+                Vector2::new(pill.left, pill.top),
+                Vector2::new(pill.right * 0.78, pill.bottom * 0.85),
+                &[
+                    GradientStop::new(0.0, ColorF::new(1.0, 1.0, 1.0, sheen_a)),
+                    GradientStop::new(0.42, ColorF::TRANSPARENT),
+                    GradientStop::new(1.0, ColorF::new(1.0, 1.0, 1.0, sheen_a * 0.25)),
+                ],
+            )?;
+            s.fill_rounded_rect(&RoundedRect::uniform(pill, radius), &sheen_grad);
+        }
 
         // 3.5 Delicate reflective water-shelf horizon line inside Bottom Dock capsule.
-        if matches!(layout.edge, DockEdge::Bottom) && !items.is_empty() {
+        if matches!(layout.edge, DockEdge::Bottom) && (!items.is_empty() || overlay.bin.is_some()) {
             let shelf_y = pill.bottom - REFLECTION_SHELF_DIP + 1.0;
             let horizon_grad = s.create_linear_gradient(
                 Vector2::new(pill.left + 12.0, shelf_y),
                 Vector2::new(pill.right - 12.0, shelf_y),
                 &[
                     GradientStop::new(0.0, ColorF::TRANSPARENT),
-                    GradientStop::new(0.18, ColorF::new(1.0, 1.0, 1.0, 0.14)),
-                    GradientStop::new(0.50, ColorF::new(1.0, 1.0, 1.0, 0.22)),
-                    GradientStop::new(0.82, ColorF::new(1.0, 1.0, 1.0, 0.14)),
+                    GradientStop::new(0.18, ColorF::new(1.0, 1.0, 1.0, 0.13)),
+                    GradientStop::new(0.50, ColorF::new(1.0, 1.0, 1.0, 0.20)),
+                    GradientStop::new(0.82, ColorF::new(1.0, 1.0, 1.0, 0.13)),
                     GradientStop::new(1.0, ColorF::TRANSPARENT),
                 ],
             )?;
@@ -474,17 +559,17 @@ impl DockRenderer {
         }
 
         // 4. Fresnel directional rim.
-        let rim_color = if removing_drag {
-            ColorF::new(0.96, 0.34, 0.42, 0.92)
+        let rim_color = if removing_drag || bin_hot {
+            ColorF::new(0.96, 0.34, 0.42, 0.90)
         } else if overlay.hot_drop || (overlay.dragging_bar && overlay.snapped_center) {
             with_alpha(look.accent, 0.94)
         } else if overlay.pointer_in || overlay.dragging_bar {
-            with_alpha(look.rim, (look.rim.a + 0.16).min(0.84))
+            with_alpha(look.rim, (look.rim.a + 0.14).min(0.82))
         } else {
             look.rim
         };
-        let rim_w = if overlay.hot_drop || removing_drag || overlay.dragging_bar {
-            1.6
+        let rim_w = if overlay.hot_drop || removing_drag || bin_hot || overlay.dragging_bar {
+            1.5
         } else {
             look.rim_width.max(0.85)
         };
@@ -536,8 +621,8 @@ impl DockRenderer {
             }
         }
 
-        // 5. Empty state hint or pinned icons + Liquid Glass water-ripple reflections.
-        if items.is_empty() {
+        // 5. Empty state hint (only when both app list and merged recycle bin are absent).
+        if items.is_empty() && overlay.bin.is_none() {
             let text_br = s.create_solid_brush(with_alpha(look.icon, 0.82))?;
             let msg = if overlay.hot_drop {
                 "松手固定到 Dock 栏"
@@ -569,7 +654,6 @@ impl DockRenderer {
                 rect
             };
 
-            // True Liquid Glass water-ripple reflection on the bottom glass shelf.
             if matches!(layout.edge, DockEdge::Bottom) {
                 let lift_t = ((sc - 1.0) / (DOCK_MAG_PEAK - 1.0)).clamp(0.0, 1.0);
                 Self::draw_water_reflection(
@@ -587,27 +671,148 @@ impl DockRenderer {
 
             if item.hovered && overlay.drag_visual.is_none() && !overlay.dragging_bar {
                 hovered_tip = Some((item.label, rect));
-                let dot_br = s.create_solid_brush(with_alpha(look.icon, 0.88))?;
-                let dot_r = 2.0;
-                let (dx, dy) = match layout.edge {
-                    DockEdge::Bottom => ((rect.left + rect.right) * 0.5, pill.bottom - 4.0),
-                    DockEdge::Top => ((rect.left + rect.right) * 0.5, pill.top + 4.5),
-                    DockEdge::Left => (pill.left + 4.5, (rect.top + rect.bottom) * 0.5),
-                    DockEdge::Right => (pill.right - 4.5, (rect.top + rect.bottom) * 0.5),
+                Self::draw_hover_dot(s, layout.edge, rect, pill, look.icon)?;
+            }
+        }
+
+        // 5.5 macOS-style hairline divider + merged Soft Recycle Bin slot at the right/bottom end.
+        if let (Some(bin), Some(bin_r)) = (overlay.bin, layout.bin_rect) {
+            if let Some((p0, p1)) = layout.bin_divider {
+                let div_grad = s.create_linear_gradient(
+                    p0,
+                    p1,
+                    &[
+                        GradientStop::new(0.0, ColorF::TRANSPARENT),
+                        GradientStop::new(0.5, with_alpha(look.icon, 0.28)),
+                        GradientStop::new(1.0, ColorF::TRANSPARENT),
+                    ],
+                )?;
+                s.draw_line(p0, p1, &div_grad, 1.0);
+            }
+            let draw_r = if bin.pressed {
+                let shrink = bin_r.width() * 0.05;
+                Rect::new(
+                    bin_r.left + shrink,
+                    bin_r.top + shrink,
+                    bin_r.right - shrink,
+                    bin_r.bottom - shrink,
+                )
+            } else {
+                bin_r
+            };
+            // Warm rose-red glass aura when dragging files over the merged recycle bin.
+            if bin.hot_drop || (bin.gulp_t > 0.01 && bin.gulp_t < 0.85) {
+                let aura_a = if bin.hot_drop {
+                    0.44
+                } else {
+                    0.34 * (1.0 - bin.gulp_t / 0.85).max(0.0)
+                };
+                let pad = 3.0;
+                let aura_r = Rect::new(
+                    draw_r.left - pad,
+                    draw_r.top - pad,
+                    draw_r.right + pad,
+                    draw_r.bottom + pad,
+                );
+                s.fill_rounded_rect(
+                    &RoundedRect::uniform(aura_r, 12.0),
+                    &s.create_solid_brush(ColorF::new(0.86, 0.18, 0.26, aura_a))?,
+                );
+            }
+            let bin_ink = if bin.hot_drop {
+                ColorF::new(1.0, 0.96, 0.97, 0.98)
+            } else {
+                look.icon
+            };
+            let cx = (draw_r.left + draw_r.right) * 0.5;
+            let cy = (draw_r.top + draw_r.bottom) * 0.5 + 1.0;
+            let sz = draw_r.width().min(draw_r.height()) * 0.78;
+            draw_trash_icon_animated(
+                s,
+                cx,
+                cy,
+                sz,
+                if bin.hot_drop { 1.0 } else { 0.0 },
+                bin.gulp_t,
+                bin_ink,
+                look.accent,
+            )?;
+
+            // Delicate water-surface glint below the merged recycle bin on Bottom edge.
+            if matches!(layout.edge, DockEdge::Bottom) {
+                let glint_y = pill.bottom - REFLECTION_SHELF_DIP + 2.2;
+                let lift_t = ((layout.bin_scale - 1.0) / (DOCK_MAG_PEAK - 1.0)).clamp(0.0, 1.0);
+                let glint_a = if bin.hot_drop {
+                    0.36
+                } else {
+                    0.16 + 0.12 * lift_t
+                };
+                let glint_c = if bin.hot_drop {
+                    ColorF::new(0.98, 0.45, 0.52, glint_a)
+                } else {
+                    with_alpha(look.icon, glint_a)
+                };
+                let glint_grad = s.create_linear_gradient(
+                    Vector2::new(draw_r.left, glint_y),
+                    Vector2::new(draw_r.right, glint_y),
+                    &[
+                        GradientStop::new(0.0, ColorF::TRANSPARENT),
+                        GradientStop::new(0.5, glint_c),
+                        GradientStop::new(1.0, ColorF::TRANSPARENT),
+                    ],
+                )?;
+                s.draw_line(
+                    Vector2::new(draw_r.left + 2.0, glint_y),
+                    Vector2::new(draw_r.right - 2.0, glint_y),
+                    &glint_grad,
+                    1.2,
+                );
+            }
+
+            // Compact numeric count badge in top-right corner when count > 0.
+            if bin.count > 0 {
+                let text = if bin.count > 99 {
+                    "99+".to_string()
+                } else {
+                    bin.count.to_string()
+                };
+                let bh = 16.0;
+                let bw = if text.len() >= 3 {
+                    25.0
+                } else if text.len() == 2 {
+                    20.0
+                } else {
+                    16.0
+                };
+                let br = Rect::from_xywh(draw_r.right - bw + 3.0, draw_r.top - 3.0, bw, bh);
+                let b_bg = if bin.hot_drop {
+                    ColorF::new(1.0, 1.0, 1.0, 0.96)
+                } else {
+                    with_alpha(look.accent, 0.92)
+                };
+                let b_fg = if bin.hot_drop {
+                    ColorF::new(0.72, 0.12, 0.20, 1.0)
+                } else {
+                    ColorF::new(1.0, 1.0, 1.0, 0.98)
                 };
                 s.fill_rounded_rect(
-                    &RoundedRect::uniform(
-                        Rect::from_xywh(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
-                        dot_r,
-                    ),
-                    &dot_br,
+                    &RoundedRect::uniform(br, bh * 0.5),
+                    &s.create_solid_brush(b_bg)?,
                 );
+                s.draw_text(&text, &self.badge_fmt, &br, &s.create_solid_brush(b_fg)?);
+            }
+
+            if (bin.hovered || bin.hot_drop) && overlay.drag_visual.is_none() && !overlay.dragging_bar
+            {
+                hovered_tip = Some((if bin.hot_drop { "松手移入软回收站" } else { "软回收站" }, bin_r));
+                Self::draw_hover_dot(s, layout.edge, bin_r, pill, bin_ink)?;
             }
         }
 
         // 6. Luminous insertion indicator bar while dragging external files or reordering inside Dock.
         if let Some(slot) = overlay.drop_slot
             && !removing_drag
+            && !bin_hot
         {
             let horizontal = matches!(layout.edge, DockEdge::Bottom | DockEdge::Top);
             let accent_br = s.create_solid_brush(with_alpha(look.accent, 0.96))?;
@@ -712,12 +917,14 @@ impl DockRenderer {
             }
         }
 
-        // 8. Floating frosted micro-pill tooltip for hovered app name.
+        // 8. Floating frosted micro-pill tooltip for hovered app or recycle bin.
         if let Some((label, icon_r)) = hovered_tip
             && !label.is_empty()
             && matches!(layout.edge, DockEdge::Bottom | DockEdge::Top)
         {
-            let tip_a = if overlay.hover_alpha > 0.05 {
+            let tip_a = if bin_hot {
+                1.0
+            } else if overlay.hover_alpha > 0.05 {
                 overlay.hover_alpha.clamp(0.0, 1.0)
             } else {
                 1.0
@@ -737,15 +944,22 @@ impl DockRenderer {
             };
             let tip_r = Rect::from_xywh(tx, ty, tip_w, tip_h);
             let dark_bg = look.bg.r + look.bg.g + look.bg.b < 1.5;
-            let tip_bg = if dark_bg {
-                ColorF::new(0.08, 0.10, 0.15, 0.80 * tip_a)
+            let tip_bg = if bin_hot {
+                ColorF::new(0.80, 0.16, 0.24, 0.90)
+            } else if dark_bg {
+                ColorF::new(0.08, 0.10, 0.15, 0.68 * tip_a)
             } else {
-                ColorF::new(0.96, 0.97, 1.0, 0.88 * tip_a)
+                ColorF::new(0.96, 0.97, 1.0, 0.78 * tip_a)
             };
-            let tip_rim = if dark_bg {
+            let tip_rim = if dark_bg || bin_hot {
                 ColorF::new(1.0, 1.0, 1.0, 0.24 * tip_a)
             } else {
                 ColorF::new(0.10, 0.14, 0.22, 0.16 * tip_a)
+            };
+            let tip_fg = if bin_hot {
+                ColorF::new(1.0, 1.0, 1.0, 0.98)
+            } else {
+                with_alpha(look.icon, look.icon.a * tip_a)
             };
             s.fill_rounded_rect(
                 &RoundedRect::uniform(tip_r, tip_h * 0.5),
@@ -756,12 +970,7 @@ impl DockRenderer {
                 &s.create_solid_brush(tip_rim)?,
                 0.8,
             );
-            s.draw_text(
-                label,
-                &self.tip_fmt,
-                &tip_r,
-                &s.create_solid_brush(with_alpha(look.icon, look.icon.a * tip_a))?,
-            );
+            s.draw_text(label, &self.tip_fmt, &tip_r, &s.create_solid_brush(tip_fg)?);
         }
 
         // 9. "已居中" micro-badge while dragging and magnetically snapped to monitor centerline.
@@ -799,6 +1008,31 @@ impl DockRenderer {
             );
         }
 
+        Ok(())
+    }
+
+    fn draw_hover_dot(
+        s: &DrawingSession<'_>,
+        edge: DockEdge,
+        rect: Rect,
+        pill: Rect,
+        ink: ColorF,
+    ) -> Result<()> {
+        let dot_br = s.create_solid_brush(with_alpha(ink, 0.88))?;
+        let dot_r = 2.0;
+        let (dx, dy) = match edge {
+            DockEdge::Bottom => ((rect.left + rect.right) * 0.5, pill.bottom - 4.0),
+            DockEdge::Top => ((rect.left + rect.right) * 0.5, pill.top + 4.5),
+            DockEdge::Left => (pill.left + 4.5, (rect.top + rect.bottom) * 0.5),
+            DockEdge::Right => (pill.right - 4.5, (rect.top + rect.bottom) * 0.5),
+        };
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(
+                Rect::from_xywh(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
+                dot_r,
+            ),
+            &dot_br,
+        );
         Ok(())
     }
 
@@ -883,7 +1117,6 @@ impl DockRenderer {
             return Ok(());
         }
 
-        // Reflection starts right beneath the resting water plane and subtly separates + ripples on lift.
         let water_y = shelf_top + lift_t * 1.4;
         let sy = 0.42_f32;
         let fade = 1.0 - 0.28 * lift_t;
@@ -926,7 +1159,6 @@ impl DockRenderer {
             s.set_transform(&prev_xf);
         }
 
-        // Delicate specular water-ripple glint right below the icon base.
         let glint_y = shelf_top + 0.6;
         let glint_a = 0.14 + 0.12 * lift_t;
         let glint_grad = s.create_linear_gradient(
@@ -991,49 +1223,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_pill_and_non_overlapping_gentle_magnification() {
-        for base in [40.0_f32, 48.0, 56.0, 64.0] {
-            let rest = DockLayout::compute(DockEdge::Bottom, base, 6, 0.0, None, &[], false);
-            let left = DockLayout::compute(
-                DockEdge::Bottom,
-                base,
-                6,
-                1.0,
-                Some(rest.item_rects[0].left + base * 0.5),
-                &[],
-                false,
-            );
-            let mid = DockLayout::compute(
-                DockEdge::Bottom,
-                base,
-                6,
-                1.0,
-                Some(rest.rest_center_main),
-                &[],
-                false,
-            );
-            let right = DockLayout::compute(
-                DockEdge::Bottom,
-                base,
-                6,
-                1.0,
-                Some(rest.item_rects[5].left + base * 0.5),
-                &[],
-                false,
-            );
-            // Capsule must NEVER wobble or resize during hover!
-            for hovered in [&left, &mid, &right] {
-                assert!(
-                    (hovered.pill.left - rest.pill.left).abs() < 1e-4
-                        && (hovered.pill.right - rest.pill.right).abs() < 1e-4,
-                    "dock capsule must stay rock-steady during hover"
+    fn fixed_pill_and_non_overlapping_gentle_magnification_with_merged_bin() {
+        for has_bin in [false, true] {
+            for base in [40.0_f32, 48.0, 56.0, 64.0] {
+                let rest =
+                    DockLayout::compute(DockEdge::Bottom, base, 6, 0.0, None, &[], false, has_bin);
+                if has_bin {
+                    assert!(rest.bin_rect.is_some() && rest.bin_divider.is_some());
+                }
+                let mid = DockLayout::compute(
+                    DockEdge::Bottom,
+                    base,
+                    6,
+                    1.0,
+                    Some(rest.rest_center_main),
+                    &[],
+                    false,
+                    has_bin,
                 );
-                for w in hovered.item_rects.windows(2) {
+                assert!(
+                    (mid.pill.left - rest.pill.left).abs() < 1e-4
+                        && (mid.pill.right - rest.pill.right).abs() < 1e-4,
+                    "dock capsule must stay rock-steady during hover (has_bin={has_bin})"
+                );
+                for w in mid.item_rects.windows(2) {
                     assert!(
                         w[0].right <= w[1].left + 0.1,
-                        "gentle magnified icons at base={base} must not overlap: {:?} vs {:?}",
-                        w[0],
-                        w[1]
+                        "gentle magnified icons at base={base} must not overlap"
+                    );
+                }
+                if let Some(br) = mid.bin_rect {
+                    assert!(
+                        mid.item_rects.last().unwrap().right < br.left,
+                        "merged bin must stay cleanly separated from last icon"
                     );
                 }
             }

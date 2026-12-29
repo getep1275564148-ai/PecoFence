@@ -327,7 +327,9 @@ pub(super) fn on_ncmousemove(
             // caption does. A rolled-up fence that the resting pointer is about to expand
             // shows none: the tip would come up over the icons as they appear.
             let expands = v.rolled_up && !v.behavior.click_to_expand.get();
-            (is_title && !expands && (v.tile_rolled_active() || v.lone_title_cut()))
+            // Never show a redundant opaque Windows tooltip over an 84×84 mini-icon tile:
+            // the tile itself already renders a soft glass-integrated caption.
+            (is_title && !expands && !v.tile_rolled_active() && v.lone_title_cut())
                 .then_some(TipTarget::Title)
         };
         v.update_tip_target(tip, pt.x, pt.y);

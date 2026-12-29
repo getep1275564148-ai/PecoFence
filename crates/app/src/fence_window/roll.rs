@@ -831,8 +831,13 @@ impl FenceViewState {
     /// How far the fence reaches beyond its window rect `rest` once it opens, to the left,
     /// to the right, and below (see `FenceWindow::open_hang_px`).
     pub(super) fn open_hang_px(&self, rest: &RECT) -> crate::layout::clearance::OpenHang {
-        // A docked fence opens over what is there and takes no room for it.
-        if !(self.roll_target() || self.peeking) || self.dock.is_some() {
+        // A docked fence opens over what is there, and an 84×84 collapsed icon tile must be able
+        // to snap freely anywhere on the desktop (including bottom rows) regardless of its
+        // expanded dimensions — `start_roll_anim` automatically chooses upward/inward expansion.
+        if !(self.roll_target() || self.peeking)
+            || self.dock.is_some()
+            || self.tile_rolled_active()
+        {
             return crate::layout::clearance::OpenHang::default();
         }
         let extra = if self.narrowed() {
@@ -1631,18 +1636,21 @@ impl FenceViewState {
         } else {
             self.title_x_in(self.row_w_px())
         };
-        // 向上展开: which way the fence opens is decided as it starts to expand, from the room
-        // on either side of its title row, which stays where it is. A roll that takes over a
-        // running height animation keeps moving the same edge.
-        let side = (!rolled && self.expand_upward && !self.height_animating()).then(|| {
-            let want = if self.follows_grid() {
-                self.wanted_height_px()
-            } else {
-                self.expanded_h_px.max(self.title_h_px() + 40)
-            };
-            let (above, below) = self.expand_rooms_px();
-            crate::layout::clearance::expand_side(want, above, below)
-        });
+        // 向上展开 (or 84×84 tile sitting near the bottom edge): pick the side with enough room
+        // so tiles neatly aligned along the bottom row expand upward cleanly without clipping off
+        // screen, and collapse right back to their exact tile position.
+        let tile_expand_auto = !rolled && self.tile_rolled_active() && !self.height_animating();
+        let side = ((!rolled && self.expand_upward && !self.height_animating())
+            || tile_expand_auto)
+            .then(|| {
+                let want = if self.follows_grid() {
+                    self.wanted_height_px()
+                } else {
+                    self.expanded_h_px.max(self.title_h_px() + 40)
+                };
+                let (above, below) = self.expand_rooms_px();
+                crate::layout::clearance::expand_side(want, above, below)
+            });
         if let Some((up, _)) = side {
             self.set_row_bottom(up, "an expansion picked its side");
         }

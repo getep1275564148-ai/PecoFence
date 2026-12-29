@@ -519,6 +519,10 @@ pub struct ToolSettings {
     /// Optional custom screen position `[x, y]` of the Dock window after dragging.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock_pos: Option<[i32; 2]>,
+    /// When true (and Dock is enabled), merges the Master Soft Recycle Bin into the right/bottom
+    /// end of the Dock bar and hides the standalone 84×84 desktop recycle bin tile.
+    #[serde(default)]
+    pub dock_merge_recycle_bin: bool,
 }
 
 impl Default for ToolSettings {
@@ -540,6 +544,7 @@ impl Default for ToolSettings {
             dock_topmost: false,
             dock_locked: false,
             dock_pos: None,
+            dock_merge_recycle_bin: false,
         }
     }
 }
@@ -1126,6 +1131,14 @@ pub struct RollUpSettings {
     /// icon preview, title revealed on hover) instead of a horizontal title bar.
     #[serde(default = "default_true")]
     pub tile_rolled: bool,
+    /// When true, a single left-click on empty desktop space smoothly rolls up all currently
+    /// expanded normal fences (without interfering with double-click quick-hide or marquee drag).
+    #[serde(default)]
+    pub click_desktop_to_roll_up: bool,
+    /// When true, collapsed 84×84 mini-icon tiles always show the fence name gently beneath the
+    /// icon (instead of revealing it only on pointer hover).
+    #[serde(default)]
+    pub tile_show_label: bool,
 }
 
 impl Default for RollUpSettings {
@@ -1148,6 +1161,8 @@ impl Default for RollUpSettings {
             hide_count_and_chevron: false,
             compact_rolled: false,
             tile_rolled: true,
+            click_desktop_to_roll_up: false,
+            tile_show_label: false,
         }
     }
 }

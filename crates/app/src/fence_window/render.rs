@@ -1615,6 +1615,7 @@ impl FenceViewState {
                         alpha: tile_alpha,
                         hover: state.hover,
                         title: &title,
+                        show_label: self.behavior.tile_show_label.get(),
                     },
                 )?;
                 return Ok(());

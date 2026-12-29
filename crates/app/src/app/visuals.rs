@@ -2194,7 +2194,7 @@ impl App {
         self.retire_live_wallpaper_card();
         self.sync_soft_bin_appearance();
         if let Some(dock) = &self.dock_bar {
-            dock.set_look(self.compute_soft_bin_look());
+            dock.set_look(self.compute_dock_look());
             dock.set_backdrops(backdrops.clone());
         }
     }

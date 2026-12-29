@@ -4,14 +4,14 @@
 //! own persisted pin list (`<config_dir>\dock.json`) decoupled from `config.json`.
 //!
 //! Capabilities:
-//! - Real GPU Liquid Glass capsule pill synced with PecoFence's backdrop & live Wallpaper Engine
-//! - Critically damped spring physics driving pointer-invariant Hann-window magnification
-//!   (0% idle CPU — timer stops cleanly as soon as springs and bounces settle)
+//! - Unified Liquid Glass material matching normal folder fences + live Wallpaper Engine frames
+//! - Rock-steady capsule + gentle in-place `1.24x` icon magnification driven by damped springs
+//!   (0% idle CPU — timer stops cleanly as soon as springs, bounces, and bin gulp settle)
 //! - True macOS-style icon drag: lift & reorder freely inside Dock, or drag >44 DIP outside to unpin
 //! - Free Dock bar repositioning via end grab handles / blank capsule / Alt+drag with magnetic
 //!   centerline snap guide ("已居中") + lock toggle (`dock_locked`) to prevent accidental moves
-//! - Transparent headroom click-through via `WM_NCHITTEST` (`HTTRANSPARENT` outside pill & icons)
-//! - Full OLE `IDropTarget`: drag apps/shortcuts/folders from desktop, fences, or Explorer to pin
+//! - Optional merged Soft Recycle Bin at the right/bottom end (`dock_merge_recycle_bin`), with
+//!   smart OLE drag-drop routing (drop on bin -> SoftBinTrash + 420 ms liquid gulp; drop on apps -> pin)
 
 use crate::anchor::AnchorCell;
 use crate::commands::{Command, CommandQueue};
@@ -29,7 +29,7 @@ use pecofence_platform::window::{
 use pecofence_platform::{HWND, POINT, RECT, monitors, msg};
 use pecofence_render::backdrop::Image;
 use pecofence_render::dock_ui::{
-    DockDragVisual, DockItemDraw, DockLayout, DockOverlayState, DockRenderer,
+    DockBinDraw, DockDragVisual, DockItemDraw, DockLayout, DockOverlayState, DockRenderer,
 };
 use pecofence_render::gpu_glass::GpuGlass;
 use pecofence_render::soft_bin_ui::{SoftBinLook, TileGlassBackdrop};
@@ -46,6 +46,7 @@ pub const DOCK_BAR_CLASS: &str = "PecoFence.DockBar";
 const TIMER_DOCK_ANIM: usize = 81;
 const ANIM_INTERVAL_MS: u32 = 12;
 const BOUNCE_DURATION: Duration = Duration::from_millis(280);
+const BIN_GULP_DURATION: Duration = Duration::from_millis(420);
 const EDGE_MARGIN_DIP: f32 = 8.0;
 const REMOVE_THRESHOLD_DIP: f32 = 44.0;
 const CENTER_SNAP_DIP: f32 = 18.0;
@@ -78,6 +79,7 @@ pub struct DockConfig {
     pub topmost: bool,
     pub locked: bool,
     pub custom_pos: Option<[i32; 2]>,
+    pub merge_recycle_bin: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -92,7 +94,6 @@ impl Spring1D {
         self.velocity = 0.0;
     }
 
-    /// Advances the damped harmonic oscillator by `dt` seconds. Returns `true` if still moving.
     fn step(&mut self, target: f32, dt: f32, omega: f32, zeta: f32) -> bool {
         let dt = dt.clamp(0.001, 0.05);
         let h = dt * 0.5;
@@ -126,6 +127,7 @@ enum DragAction {
         moved: bool,
         snapped_center: bool,
     },
+    BinPress,
 }
 
 struct DockView {
@@ -154,6 +156,10 @@ struct DockView {
     pointer_in: bool,
     cursor_dip: Option<(f32, f32)>,
     hovered_idx: Option<usize>,
+    bin_hovered: bool,
+    bin_count: usize,
+    bin_hot_drop: bool,
+    bin_gulp_started: Option<Instant>,
     grip_hover: bool,
     drag: Option<DragAction>,
     hot_drop: bool,
@@ -233,6 +239,19 @@ impl DockView {
         (out, any)
     }
 
+    fn bin_gulp_progress(&mut self) -> (f32, bool) {
+        let Some(started) = self.bin_gulp_started else {
+            return (0.0, false);
+        };
+        let t = (started.elapsed().as_secs_f32() / BIN_GULP_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.bin_gulp_started = None;
+            (0.0, false)
+        } else {
+            (t, true)
+        }
+    }
+
     fn effective_hover_alpha(&self) -> f32 {
         if self.cfg.magnify {
             self.hover_spring.value.clamp(0.0, 1.0)
@@ -249,6 +268,20 @@ impl DockView {
         }
     }
 
+    fn bin_screen_rect(&self) -> RECT {
+        let wr = window::window_rect(self.hwnd);
+        let Some(br) = self.layout.bin_rect else {
+            return wr;
+        };
+        let scale = self.dpi.max(96) as f32 / 96.0;
+        RECT {
+            left: wr.left + (br.left * scale).round() as i32,
+            top: wr.top + (br.top * scale).round() as i32,
+            right: wr.left + (br.right * scale).round() as i32,
+            bottom: wr.top + (br.bottom * scale).round() as i32,
+        }
+    }
+
     fn recompute_layout_and_resize(&mut self) {
         self.sync_vectors();
         let (bounces, _) = self.bounce_values();
@@ -262,6 +295,7 @@ impl DockView {
             cur_m,
             &bounces,
             self.cfg.locked,
+            self.cfg.merge_recycle_bin,
         );
         let probe = self.cfg.custom_pos.unwrap_or([0, 0]);
         let mon = monitor_at(probe[0], probe[1]);
@@ -277,8 +311,6 @@ impl DockView {
         });
         let margin = (EDGE_MARGIN_DIP * scale).round() as i32;
 
-        // When resizing due to adding/removing items while at a custom position, keep the capsule
-        // centered around its previous midpoint so items expand symmetrically in place!
         let (x, y) = if let Some([cx, cy]) = self.cfg.custom_pos {
             let old_w = self.win_w_px.max(1);
             let old_h = self.win_h_px.max(1);
@@ -306,12 +338,13 @@ impl DockView {
         self.cfg.magnify
             && self.pointer_in
             && !self.hot_drop
+            && !self.bin_hot_drop
             && !self.grip_hover
             && !matches!(
                 self.drag,
                 Some(DragAction::Item { active: true, .. } | DragAction::Bar { .. })
             )
-            && !self.entries.is_empty()
+            && (!self.entries.is_empty() || self.cfg.merge_recycle_bin)
     }
 
     fn ensure_anim_timer(&mut self) {
@@ -331,18 +364,21 @@ impl DockView {
 
         if over_items {
             if self.hover_spring.value < 0.02 || self.cursor_target_main.is_none() {
-                // First entry from rest: snap cursor spring directly to pointer so the wave rises
-                // straight beneath the cursor without sliding sideways from an old position.
                 self.cursor_spring.snap(main_coord);
             }
             self.cursor_target_main = Some(main_coord);
         }
 
-        self.hovered_idx = if self.grip_hover {
-            None
+        if self.grip_hover {
+            self.hovered_idx = None;
+            self.bin_hovered = false;
+        } else if self.cfg.merge_recycle_bin && self.layout.hit_bin(x, y) {
+            self.hovered_idx = None;
+            self.bin_hovered = true;
         } else {
-            self.layout.hit_item(x, y)
-        };
+            self.bin_hovered = false;
+            self.hovered_idx = self.layout.hit_item(x, y);
+        }
         if self.cfg.magnify {
             self.ensure_anim_timer();
         }
@@ -366,6 +402,7 @@ impl DockView {
         }
 
         let (bounces, bouncing) = self.bounce_values();
+        let (_, gulping) = self.bin_gulp_progress();
         let alpha = self.effective_hover_alpha();
         let cur_m = self.active_cursor_main();
         self.layout = DockLayout::compute(
@@ -376,17 +413,23 @@ impl DockView {
             cur_m,
             &bounces,
             self.cfg.locked,
+            self.cfg.merge_recycle_bin,
         );
         if let Some((x, y)) = self.cursor_dip {
-            self.hovered_idx = if self.grip_hover {
-                None
+            if self.grip_hover {
+                self.hovered_idx = None;
+                self.bin_hovered = false;
+            } else if self.cfg.merge_recycle_bin && self.layout.hit_bin(x, y) {
+                self.hovered_idx = None;
+                self.bin_hovered = true;
             } else {
-                self.layout.hit_item(x, y)
-            };
+                self.bin_hovered = false;
+                self.hovered_idx = self.layout.hit_item(x, y);
+            }
         }
         self.draw();
 
-        if !alpha_moving && !cursor_moving && !bouncing && self.anim_running {
+        if !alpha_moving && !cursor_moving && !bouncing && !gulping && self.anim_running {
             self.anim_running = false;
             window::kill_timer(self.hwnd, TIMER_DOCK_ANIM);
         }
@@ -404,25 +447,27 @@ impl DockView {
             .map(|f| f.glass(scale));
         let bitmaps_rc = self.bitmaps.clone();
 
-        let (pressed_idx, hidden_idx, drag_visual_info, dragging_bar, snapped_center) =
+        let (bin_gulp_t, _) = self.bin_gulp_progress();
+        let (pressed_idx, hidden_idx, drag_visual_info, dragging_bar, snapped_center, bin_pressed) =
             match self.drag {
                 Some(DragAction::Item {
                     index,
                     active: false,
                     ..
-                }) => (Some(index), None, None, false, false),
+                }) => (Some(index), None, None, false, false, false),
                 Some(DragAction::Item {
                     index,
                     active: true,
                     removing,
                     ..
-                }) => (None, Some(index), Some((index, removing)), false, false),
+                }) => (None, Some(index), Some((index, removing)), false, false, false),
                 Some(DragAction::Bar {
                     moved,
                     snapped_center,
                     ..
-                }) => (None, None, None, moved, snapped_center),
-                None => (None, None, None, false, false),
+                }) => (None, None, None, moved, snapped_center, false),
+                Some(DragAction::BinPress) => (None, None, None, false, false, true),
+                None => (None, None, None, false, false, false),
             };
 
         let keys: Vec<String> = self.entries.iter().map(|e| Self::key_for(&e.path)).collect();
@@ -455,6 +500,14 @@ impl DockView {
             })
         });
 
+        let bin = self.cfg.merge_recycle_bin.then_some(DockBinDraw {
+            count: self.bin_count,
+            hovered: self.bin_hovered,
+            pressed: bin_pressed,
+            hot_drop: self.bin_hot_drop,
+            gulp_t: bin_gulp_t,
+        });
+
         let overlay = DockOverlayState {
             hot_drop: self.hot_drop,
             drop_slot: self.drop_slot,
@@ -465,6 +518,7 @@ impl DockView {
             dragging_bar,
             snapped_center,
             drag_visual,
+            bin,
         };
 
         let look = self.look;
@@ -597,6 +651,12 @@ impl DockView {
         }
     }
 
+    fn start_bin_gulp(&mut self) {
+        self.bin_gulp_started = Some(Instant::now());
+        self.ensure_anim_timer();
+        self.draw();
+    }
+
     fn screen_to_dip(&self, pt: POINT) -> (f32, f32) {
         let wr = window::window_rect(self.hwnd);
         let scale = self.dpi.max(96) as f32 / 96.0;
@@ -606,21 +666,39 @@ impl DockView {
 
 struct DockDropHandler {
     view: Rc<RefCell<Option<Rc<RefCell<DockView>>>>>,
+    queue: CommandQueue,
     accepts: bool,
+    over_bin: bool,
 }
 
 impl DockDropHandler {
-    fn extract_paths(data: &IDataObject) -> Vec<PathBuf> {
-        if let Some((_, _, paths)) = crate::fence_window::internal_drag_snapshot()
-            && !paths.is_empty()
-        {
-            return paths;
-        }
+    fn extract_external_paths(data: &IDataObject, desktop_only_guard: bool) -> Vec<PathBuf> {
         let mut paths = dragdrop::hdrop_paths(data);
-        if paths.is_empty() && dragdrop::is_desktop_shell_drag(data) {
+        let desktop_shell = dragdrop::is_desktop_shell_drag(data);
+        if paths.is_empty() && desktop_shell {
             paths = dragdrop::desktop_ida_paths(data);
         }
+        if desktop_only_guard && (desktop_shell || dragdrop::has_desktop_namespace_item(data)) {
+            let desktops = [shell::user_desktop(), shell::public_desktop()];
+            paths.retain(|p| {
+                p.parent().is_some_and(|parent| {
+                    desktops
+                        .iter()
+                        .flatten()
+                        .any(|d| parent.as_os_str().eq_ignore_ascii_case(d.as_os_str()))
+                })
+            });
+        }
         paths
+    }
+
+    fn has_payload(data: &IDataObject) -> bool {
+        if let Some((_, items, paths)) = crate::fence_window::internal_drag_snapshot()
+            && (!items.is_empty() || !paths.is_empty())
+        {
+            return true;
+        }
+        !Self::extract_external_paths(data, false).is_empty()
     }
 }
 
@@ -632,24 +710,34 @@ impl DropHandler for DockDropHandler {
         pt: DragPoint,
         allowed: u32,
     ) -> DropEffect {
-        let paths = Self::extract_paths(data);
-        self.accepts = !paths.is_empty();
+        self.accepts = Self::has_payload(data);
+        self.over_bin = false;
         if let Some(shared) = self.view.borrow().as_ref() {
             let mut v = shared.borrow_mut();
-            v.hot_drop = self.accepts;
             if self.accepts {
                 let (x, y) = v.screen_to_dip(POINT { x: pt.x, y: pt.y });
-                v.drop_slot = Some(v.layout.drop_slot(x, y));
+                self.over_bin = v.cfg.merge_recycle_bin && v.layout.hit_bin(x, y);
+                v.bin_hot_drop = self.over_bin;
+                v.hot_drop = !self.over_bin;
+                v.drop_slot = if self.over_bin {
+                    None
+                } else {
+                    Some(v.layout.drop_slot(x, y))
+                };
                 v.ensure_anim_timer();
             } else {
+                v.hot_drop = false;
+                v.bin_hot_drop = false;
                 v.drop_slot = None;
             }
             v.draw();
         }
-        if self.accepts {
-            dragdrop::resolve(DropEffect::Copy, allowed)
-        } else {
+        if !self.accepts {
             DropEffect::None
+        } else if self.over_bin {
+            dragdrop::resolve(DropEffect::Move, allowed)
+        } else {
+            dragdrop::resolve(DropEffect::Copy, allowed)
         }
     }
 
@@ -660,20 +748,34 @@ impl DropHandler for DockDropHandler {
         if let Some(shared) = self.view.borrow().as_ref() {
             let mut v = shared.borrow_mut();
             let (x, y) = v.screen_to_dip(POINT { x: pt.x, y: pt.y });
-            let new_slot = Some(v.layout.drop_slot(x, y));
-            if v.drop_slot != new_slot {
+            let now_bin = v.cfg.merge_recycle_bin && v.layout.hit_bin(x, y);
+            let new_slot = if now_bin {
+                None
+            } else {
+                Some(v.layout.drop_slot(x, y))
+            };
+            if self.over_bin != now_bin || v.drop_slot != new_slot {
+                self.over_bin = now_bin;
+                v.bin_hot_drop = now_bin;
+                v.hot_drop = !now_bin;
                 v.drop_slot = new_slot;
                 v.draw();
             }
         }
-        dragdrop::resolve(DropEffect::Copy, allowed)
+        if self.over_bin {
+            dragdrop::resolve(DropEffect::Move, allowed)
+        } else {
+            dragdrop::resolve(DropEffect::Copy, allowed)
+        }
     }
 
     fn drag_leave(&mut self) {
         self.accepts = false;
+        self.over_bin = false;
         if let Some(shared) = self.view.borrow().as_ref() {
             let mut v = shared.borrow_mut();
             v.hot_drop = false;
+            v.bin_hot_drop = false;
             v.drop_slot = None;
             v.draw();
         }
@@ -684,28 +786,63 @@ impl DropHandler for DockDropHandler {
         data: &IDataObject,
         _key_state: u32,
         pt: DragPoint,
-        _allowed: u32,
+        allowed: u32,
     ) -> DropEffect {
         let accepted = self.accepts;
         self.accepts = false;
-        let paths = if accepted {
-            Self::extract_paths(data)
-        } else {
-            Vec::new()
-        };
+        let mut dropped_on_bin = false;
+        let mut slot = 0usize;
         if let Some(shared) = self.view.borrow().as_ref() {
             let mut v = shared.borrow_mut();
             let (x, y) = v.screen_to_dip(POINT { x: pt.x, y: pt.y });
-            let slot = v.layout.drop_slot(x, y);
+            dropped_on_bin = accepted && v.cfg.merge_recycle_bin && v.layout.hit_bin(x, y);
+            slot = v.layout.drop_slot(x, y);
             v.hot_drop = false;
+            v.bin_hot_drop = false;
             v.drop_slot = None;
-            if !paths.is_empty() {
-                v.pin_paths(paths, Some(slot));
-            } else {
-                v.draw();
-            }
+            v.draw();
         }
-        // Return None so neither Explorer nor internal fences ever delete/move the source file.
+        self.over_bin = false;
+        if !accepted {
+            return DropEffect::None;
+        }
+
+        if dropped_on_bin {
+            if let Some((from, items, paths)) = crate::fence_window::internal_drag_snapshot() {
+                self.queue.push(Command::SoftBinTrash {
+                    paths,
+                    items,
+                    from_fence: Some(from),
+                });
+                return DropEffect::None;
+            }
+            let paths = Self::extract_external_paths(data, true);
+            if !paths.is_empty() {
+                self.queue.push(Command::SoftBinTrash {
+                    paths,
+                    items: Vec::new(),
+                    from_fence: None,
+                });
+                if allowed & DropEffect::Move.to_raw() != 0 {
+                    dragdrop::tell_target_moves(data);
+                }
+            }
+            return DropEffect::None;
+        }
+
+        // Dropped on the Dock app strip: copy paths to pin (never move/delete originals).
+        let paths = if let Some((_, _, paths)) = crate::fence_window::internal_drag_snapshot()
+            && !paths.is_empty()
+        {
+            paths
+        } else {
+            Self::extract_external_paths(data, false)
+        };
+        if !paths.is_empty()
+            && let Some(shared) = self.view.borrow().as_ref()
+        {
+            shared.borrow_mut().pin_paths(paths, Some(slot));
+        }
         DropEffect::None
     }
 }
@@ -727,6 +864,7 @@ impl DockBar {
         store_path: PathBuf,
         cfg: DockConfig,
         look: SoftBinLook,
+        bin_count: usize,
     ) -> Result<Self> {
         let entries = load_or_seed_entries(&store_path);
         let n = entries.len();
@@ -738,6 +876,7 @@ impl DockBar {
             None,
             &[],
             cfg.locked,
+            cfg.merge_recycle_bin,
         );
 
         let probe = cfg.custom_pos.unwrap_or([0, 0]);
@@ -813,6 +952,10 @@ impl DockBar {
             pointer_in: false,
             cursor_dip: None,
             hovered_idx: None,
+            bin_hovered: false,
+            bin_count,
+            bin_hot_drop: false,
+            bin_gulp_started: None,
             grip_hover: false,
             drag: None,
             hot_drop: false,
@@ -839,7 +982,9 @@ impl DockBar {
             hwnd,
             Box::new(DockDropHandler {
                 view: view.clone(),
+                queue: ctx.queue.clone(),
                 accepts: false,
+                over_bin: false,
             }),
         )
         .map_err(|e| tracing::warn!(error = %e, "dock bar drop target registration failed"))
@@ -855,6 +1000,7 @@ impl DockBar {
             icon_size = cfg.icon_size,
             topmost = cfg.topmost,
             locked = cfg.locked,
+            merged_bin = cfg.merge_recycle_bin,
             items = n,
             "liquid glass dock plugin ready"
         );
@@ -911,6 +1057,27 @@ impl DockBar {
             }
         }
     }
+
+    pub fn set_recycle_count(&self, count: usize) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            let mut v = shared.borrow_mut();
+            if v.bin_count != count {
+                v.bin_count = count;
+                if v.cfg.merge_recycle_bin {
+                    v.draw();
+                }
+            }
+        }
+    }
+
+    pub fn play_trash_anim(&self) {
+        if let Some(shared) = self.view.borrow().as_ref() {
+            let mut v = shared.borrow_mut();
+            if v.cfg.merge_recycle_bin {
+                v.start_bin_gulp();
+            }
+        }
+    }
 }
 
 impl Drop for DockBar {
@@ -955,9 +1122,9 @@ fn handle_msg(
             let v = shared.borrow();
             let cursor = match v.drag {
                 Some(DragAction::Bar { .. }) => StandardCursor::SizeAll,
-                Some(DragAction::Item { .. }) => StandardCursor::Hand,
+                Some(DragAction::Item { .. } | DragAction::BinPress) => StandardCursor::Hand,
                 None if v.grip_hover => StandardCursor::SizeAll,
-                None if v.hovered_idx.is_some() => StandardCursor::Hand,
+                None if v.hovered_idx.is_some() || v.bin_hovered => StandardCursor::Hand,
                 _ => StandardCursor::Arrow,
             };
             drop(v);
@@ -975,6 +1142,7 @@ fn handle_msg(
 
             if let Some(drag) = v.drag {
                 match drag {
+                    DragAction::BinPress => return Some(0),
                     DragAction::Item {
                         index,
                         start_screen,
@@ -1044,7 +1212,8 @@ fn handle_msg(
                                         snapped_center = true;
                                     }
                                     let bot_y = (work.bottom - h - margin).max(work.top);
-                                    let top_y = (work.top + margin).min((work.bottom - h).max(work.top));
+                                    let top_y =
+                                        (work.top + margin).min((work.bottom - h).max(work.top));
                                     if (ny - bot_y).abs() <= snap_e {
                                         ny = bot_y;
                                     } else if (ny - top_y).abs() <= snap_e {
@@ -1057,7 +1226,8 @@ fn handle_msg(
                                         ny = cy;
                                         snapped_center = true;
                                     }
-                                    let left_x = (work.left + margin).min((work.right - w).max(work.left));
+                                    let left_x =
+                                        (work.left + margin).min((work.right - w).max(work.left));
                                     let right_x = (work.right - w - margin).max(work.left);
                                     if (nx - left_x).abs() <= snap_e {
                                         nx = left_x;
@@ -1089,9 +1259,14 @@ fn handle_msg(
             }
 
             let prev_hover = v.hovered_idx;
+            let prev_bin = v.bin_hovered;
             let prev_grip = v.grip_hover;
             v.update_pointer_state(x, y);
-            if prev_hover != v.hovered_idx || prev_grip != v.grip_hover || !v.cfg.magnify {
+            if prev_hover != v.hovered_idx
+                || prev_bin != v.bin_hovered
+                || prev_grip != v.grip_hover
+                || !v.cfg.magnify
+            {
                 v.draw();
             }
             Some(0)
@@ -1101,6 +1276,7 @@ fn handle_msg(
             v.pointer_in = false;
             v.grip_hover = false;
             v.hovered_idx = None;
+            v.bin_hovered = false;
             if v.drag.is_none() {
                 v.cursor_dip = None;
                 v.drop_slot = None;
@@ -1117,10 +1293,17 @@ fn handle_msg(
             let (x, y) = v.screen_to_dip(pt);
             let alt_down = is_alt_down();
             let on_grip = !v.cfg.locked && v.layout.hit_grip(x, y);
-            let hit_item = v.layout.hit_item(x, y);
+            let hit_bin = v.cfg.merge_recycle_bin && v.layout.hit_bin(x, y);
+            let hit_item = if hit_bin {
+                None
+            } else {
+                v.layout.hit_item(x, y)
+            };
 
             if !v.cfg.locked
-                && (on_grip || alt_down || (hit_item.is_none() && v.layout.hit_dock(x, y)))
+                && (on_grip
+                    || alt_down
+                    || (!hit_bin && hit_item.is_none() && v.layout.hit_dock(x, y)))
             {
                 let r = window::window_rect(hwnd);
                 v.drag = Some(DragAction::Bar {
@@ -1130,6 +1313,11 @@ fn handle_msg(
                     snapped_center: false,
                 });
                 v.ensure_anim_timer();
+                v.draw();
+                drop(v);
+                window::set_capture(hwnd);
+            } else if hit_bin {
+                v.drag = Some(DragAction::BinPress);
                 v.draw();
                 drop(v);
                 window::set_capture(hwnd);
@@ -1156,6 +1344,15 @@ fn handle_msg(
             let drop_slot = v.drop_slot.take();
             if let Some(action) = drag {
                 match action {
+                    DragAction::BinPress => {
+                        let (x, y) = v.screen_to_dip(pt);
+                        let anchor = v.bin_screen_rect();
+                        let still_over = v.layout.hit_bin(x, y);
+                        v.draw();
+                        if still_over {
+                            queue.push(Command::ToggleMasterSoftBin { anchor });
+                        }
+                    }
                     DragAction::Item {
                         index,
                         active,
@@ -1167,7 +1364,8 @@ fn handle_msg(
                                 v.unpin_index(index);
                             } else {
                                 let (x, y) = v.screen_to_dip(pt);
-                                let raw_slot = drop_slot.unwrap_or_else(|| v.layout.drop_slot(x, y));
+                                let raw_slot =
+                                    drop_slot.unwrap_or_else(|| v.layout.drop_slot(x, y));
                                 let target = if raw_slot > index {
                                     raw_slot.saturating_sub(1)
                                 } else {
@@ -1198,18 +1396,61 @@ fn handle_msg(
         }
         msg::WM_RBUTTONUP => {
             let pt = window::cursor_pos();
-            let (hit_idx, item_name, item_path, count, cfg) = {
+            let (hit_bin, bin_anchor, bin_count, hit_idx, item_name, item_path, count, cfg) = {
                 let v = shared.borrow();
                 let (x, y) = v.screen_to_dip(pt);
-                let idx = v.layout.hit_item(x, y);
+                let is_bin = v.cfg.merge_recycle_bin && v.layout.hit_bin(x, y);
+                let idx = if is_bin {
+                    None
+                } else {
+                    v.layout.hit_item(x, y)
+                };
                 let (nm, pth) = idx
                     .and_then(|i| v.entries.get(i))
                     .map(|e| (e.name.clone(), e.path.clone()))
                     .unwrap_or_default();
-                (idx, nm, pth, v.entries.len(), v.cfg)
+                (
+                    is_bin,
+                    v.bin_screen_rect(),
+                    v.bin_count,
+                    idx,
+                    nm,
+                    pth,
+                    v.entries.len(),
+                    v.cfg,
+                )
             };
 
             let menu = PopupMenu::new();
+            if hit_bin {
+                menu.item(60, "打开 / 收起软回收站", false, false);
+                menu.separator();
+                let perm_lbl = if bin_count > 0 {
+                    format!("彻底清空软回收站（{bin_count} 项）…")
+                } else {
+                    "彻底清空软回收站…".to_string()
+                };
+                menu.item(61, &perm_lbl, false, bin_count == 0);
+                menu.item(62, "移至系统回收站", false, bin_count == 0);
+                menu.item(63, "归档至本地备份（零删除）", false, bin_count == 0);
+                menu.item(64, "打开备份文件夹", false, false);
+                menu.separator();
+                menu.item(43, "拆分为独立桌面回收站", false, false);
+                menu.windows_11_look();
+                match menu.show_context(hwnd, pt.x, pt.y) {
+                    60 => queue.push(Command::ToggleMasterSoftBin { anchor: bin_anchor }),
+                    61 if bin_count > 0 => {
+                        queue.push(Command::SoftBinPermanentDelete { ids: Vec::new() })
+                    }
+                    62 if bin_count > 0 => queue.push(Command::SoftBinEmptyToSystemRecycle),
+                    63 if bin_count > 0 => queue.push(Command::SoftBinEmptyToBackup),
+                    64 => queue.push(Command::SoftBinOpenBackups),
+                    43 => queue.push(Command::DockToggleMergeRecycleBin),
+                    _ => {}
+                }
+                return Some(0);
+            }
+
             if let Some(idx) = hit_idx {
                 let open_lbl = format!("打开 {}", item_name);
                 menu.item(10, &open_lbl, false, false);
@@ -1232,6 +1473,7 @@ fn handle_msg(
             menu.item(40, "悬停波浪放大", cfg.magnify, false);
             menu.item(41, "悬浮在所有窗口之上", cfg.topmost, false);
             menu.item(42, "固定 Dock 位置（防误拖）", cfg.locked, false);
+            menu.item(43, "合并软回收站到 Dock 右侧", cfg.merge_recycle_bin, false);
             menu.separator();
             menu.item(50, "关闭 Dock 栏插件", false, false);
             menu.windows_11_look();
@@ -1288,6 +1530,7 @@ fn handle_msg(
                 40 => queue.push(Command::DockToggleMagnify),
                 41 => queue.push(Command::DockToggleTopmost),
                 42 => queue.push(Command::DockToggleLocked),
+                43 => queue.push(Command::DockToggleMergeRecycleBin),
                 50 => queue.push(Command::DockDisable),
                 _ => {}
             }

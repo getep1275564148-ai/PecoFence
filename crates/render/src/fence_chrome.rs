@@ -512,6 +512,8 @@ pub struct MiniTileDraw<'a> {
     pub alpha: f32,
     pub hover: f32,
     pub title: &'a str,
+    /// When true, gently displays the fence title beneath the icon even when not hovered.
+    pub show_label: bool,
 }
 
 /// Truncates a fence title to fit cleanly inside the 84 DIP hover micro-pill,
@@ -4789,14 +4791,31 @@ impl FenceChrome {
         }
 
         let count = tile.icons.len().min(9);
+        let caption = truncate_tile_title(tile.title, 10);
+        let has_caption = !caption.is_empty();
+        let label_vis = if has_caption {
+            if tile.show_label {
+                1.0
+            } else {
+                hover
+            }
+        } else {
+            0.0
+        };
         let cx = width * 0.5;
-        let cy = height * 0.5;
+        // Gently shift the icon slightly upward when a permanent or hovered caption is shown
+        // so the icon and soft caption breathe cleanly without overlapping.
+        let cy = height * 0.5 - 7.5 * label_vis;
         let morph_scale = 0.88 + 0.12 * a;
 
         if let Some(ic) = tile.custom_icon {
             let ratio = match ic {
-                crate::fence_icons::CustomFenceIcon::Preset(_) => 0.48,
-                crate::fence_icons::CustomFenceIcon::Image { .. } => 0.58,
+                crate::fence_icons::CustomFenceIcon::Preset(_) => {
+                    if tile.show_label { 0.44 } else { 0.48 }
+                }
+                crate::fence_icons::CustomFenceIcon::Image { .. } => {
+                    if tile.show_label { 0.52 } else { 0.58 }
+                }
             };
             let icon_side = (side * ratio).clamp(24.0, 52.0) * morph_scale;
             let dst = Rect::from_xywh(
@@ -4870,45 +4889,73 @@ impl FenceChrome {
             }
         }
 
-        // Option 2B: minimalist pure icon tile at rest; sleek frosted micro-pill reveals the
-        // fence title cleanly on hover.
-        let caption = truncate_tile_title(tile.title, 10);
-        if hover > 0.01 && !caption.is_empty() {
-            let pill_h = 20.0;
-            let pill_r = Rect::from_xywh(
-                5.0,
-                (height - pill_h - 5.0).max(4.0),
-                (width - 10.0).max(20.0),
-                pill_h,
+        // Harmonious glass-integrated bottom caption (zero harsh black capsule): soft subtle
+        // gradient wash blended into the tile base + crisp shadow-backed text that matches the
+        // glass surface whether hovering or permanently shown (`tileShowLabel`).
+        let cap_a = (label_vis * a).clamp(0.0, 1.0);
+        if cap_a > 0.01 && has_caption {
+            let text_h = 18.0;
+            let text_y = (height - text_h - 4.0).max(4.0);
+            let light_ink = (0.299 * theme.text_primary.r
+                + 0.587 * theme.text_primary.g
+                + 0.114 * theme.text_primary.b)
+                > 0.5;
+            // Delicate feathering glass wash along the lower strip (keeps Liquid Glass translucent).
+            let wash_r = Rect::from_xywh(
+                4.0,
+                (text_y - 3.0).max(4.0),
+                (width - 8.0).max(20.0),
+                text_h + 4.0,
             );
-            let pill_bg = session.create_solid_brush(ColorF {
-                r: 0.05,
-                g: 0.07,
-                b: 0.11,
-                a: 0.78 * hover * a,
-            })?;
-            let pill_rim = session.create_solid_brush(ColorF {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.28 * hover * a,
-            })?;
-            let pill_ink = session.create_solid_brush(ColorF {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.96 * hover * a,
-            })?;
-            let rr = RoundedRect::uniform(pill_r, pill_h * 0.5);
-            session.fill_rounded_rect(&rr, &pill_bg);
-            session.draw_rounded_rect(&rr, &pill_rim, 0.85);
-            let text_r = Rect::from_xywh(
-                pill_r.left + 4.0,
-                pill_r.top,
-                (pill_r.width() - 8.0).max(8.0),
-                pill_r.height(),
-            );
-            session.draw_text(&caption, &self.badge_format, &text_r, &pill_ink);
+            let wash_color = if light_ink {
+                ColorF {
+                    r: 0.06,
+                    g: 0.10,
+                    b: 0.16,
+                    a: 0.22 * cap_a,
+                }
+            } else {
+                ColorF {
+                    r: 0.96,
+                    g: 0.98,
+                    b: 1.0,
+                    a: 0.28 * cap_a,
+                }
+            };
+            let wash_grad = session.create_linear_gradient(
+                Vector2::new(wash_r.left, wash_r.top),
+                Vector2::new(wash_r.left, wash_r.bottom),
+                &[
+                    GradientStop::new(0.0, ColorF::TRANSPARENT),
+                    GradientStop::new(0.45, with_alpha(wash_color, wash_color.a * 0.72)),
+                    GradientStop::new(1.0, wash_color),
+                ],
+            )?;
+            let wash_rr = RoundedRect::uniform(wash_r, (radius - 4.0).clamp(6.0, 14.0));
+            session.fill_rounded_rect(&wash_rr, &wash_grad);
+
+            let text_r = Rect::from_xywh(5.0, text_y, (width - 10.0).max(16.0), text_h);
+            let shadow_r = Rect::from_xywh(5.0, text_y + 0.85, (width - 10.0).max(16.0), text_h);
+            let shadow_color = if light_ink {
+                ColorF {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.36 * cap_a,
+                }
+            } else {
+                ColorF {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.42 * cap_a,
+                }
+            };
+            let shadow_br = session.create_solid_brush(shadow_color)?;
+            let text_br =
+                session.create_solid_brush(with_alpha(theme.text_primary, 0.94 * cap_a))?;
+            session.draw_text(&caption, &self.badge_format, &shadow_r, &shadow_br);
+            session.draw_text(&caption, &self.badge_format, &text_r, &text_br);
         }
 
         Ok(())

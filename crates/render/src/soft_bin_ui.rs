@@ -12,8 +12,8 @@ use crate::gpu_glass::{GpuGlass, LiveGlass};
 use crate::theme::{Lens, Theme, font_icons, font_text, with_alpha};
 use std::rc::Rc;
 use windows_canvas::{
-    ColorF, DrawingSession, FontWeight, GradientStop, ParagraphAlignment, Rect, RoundedRect,
-    TextAlignment, TextFormat, Vector2, WordWrapping,
+    ColorF, DrawingSession, Ellipse, FontWeight, GradientStop, Matrix3x2, ParagraphAlignment, Rect,
+    RoundedRect, TextAlignment, TextFormat, Vector2, WordWrapping,
 };
 use windows_core::Result;
 
@@ -105,34 +105,95 @@ pub struct TileGlassBackdrop<'a> {
 }
 
 /// Draws a crisp vector sculpted trash-can icon centered at `(cx, cy)` with nominal size `sz` DIPs.
-/// When `open_lid` is true (drag hovering over the bin), the lid lifts upward cleanly.
-fn draw_trash_icon(
+///
+/// - `lid_open` (`0.0..=1.0`): smoothly tilts the lid open by up to 24° around its right hinge
+///   while lifting it upward cleanly (used on drag hover and during drop gulp).
+/// - `gulp_t` (`0.0..=1.0`): plays a 420 ms liquid-absorption ring inward into the bin mouth
+///   followed by a soft outward completion ripple.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_trash_icon_animated(
     s: &DrawingSession<'_>,
     cx: f32,
     cy: f32,
     sz: f32,
-    open_lid: bool,
+    lid_open: f32,
+    gulp_t: f32,
     ink: ColorF,
+    accent: ColorF,
 ) -> Result<()> {
+    let gulp = gulp_t.clamp(0.0, 1.0);
+    // During gulp, lid opens wide in the first 35% to swallow the file, then snaps smoothly shut.
+    let anim_lid = if gulp > 0.001 && gulp < 0.72 {
+        if gulp < 0.25 {
+            (gulp / 0.25).clamp(0.0, 1.0)
+        } else {
+            (1.0 - (gulp - 0.25) / 0.47).clamp(0.0, 1.0)
+        }
+    } else {
+        0.0
+    };
+    let eff_lid = lid_open.clamp(0.0, 1.0).max(anim_lid);
+
+    // Subtle body squash & rebound scale during gulp (0.86x -> 1.08x -> 1.0x).
+    let body_scale = if gulp > 0.001 && gulp < 1.0 {
+        if gulp < 0.35 {
+            let u = gulp / 0.35;
+            1.0 - 0.14 * (u * std::f32::consts::PI).sin()
+        } else {
+            let u = (gulp - 0.35) / 0.65;
+            1.0 + 0.08 * (u * std::f32::consts::PI).sin() * (1.0 - u)
+        }
+    } else {
+        1.0
+    };
+    let eff_sz = sz * body_scale;
+
     let brush = s.create_solid_brush(ink)?;
     let subtle = s.create_solid_brush(with_alpha(ink, ink.a * 0.62))?;
 
-    let stroke = (sz * 0.072).clamp(1.6, 2.8);
-    let body_w = sz * 0.64;
-    let body_h = sz * 0.62;
-    let lid_w = sz * 0.80;
+    let stroke = (eff_sz * 0.072).clamp(1.5, 2.7);
+    let body_w = eff_sz * 0.64;
+    let body_h = eff_sz * 0.62;
+    let lid_w = eff_sz * 0.80;
     let lid_h = stroke * 1.15;
-    let handle_w = sz * 0.28;
-    let handle_h = sz * 0.14;
+    let handle_w = eff_sz * 0.28;
+    let handle_h = eff_sz * 0.14;
 
     let body_top = cy - body_h * 0.34;
     let body_r = Rect::from_xywh(cx - body_w * 0.5, body_top, body_w, body_h);
-    let body_rad = (sz * 0.14).clamp(3.0, 6.0);
+    let body_rad = (eff_sz * 0.14).clamp(3.0, 6.0);
+
+    // Stage 1 of gulp: inward-collapsing absorption ring pulled into the open mouth.
+    if gulp > 0.01 && gulp < 0.52 {
+        let u = (gulp / 0.52).clamp(0.0, 1.0);
+        let ring_r = sz * (0.64 - 0.50 * (1.0 - (1.0 - u) * (1.0 - u)));
+        let ring_a = ((1.0 - u) * 0.88).clamp(0.0, 0.88);
+        let ring_c = ColorF {
+            r: 0.98,
+            g: 0.42,
+            b: 0.48,
+            a: ring_a,
+        };
+        let ring_br = s.create_solid_brush(ring_c)?;
+        s.draw_ellipse(
+            &Ellipse::circle(Vector2::new(cx, body_top + body_h * 0.15), ring_r),
+            &ring_br,
+            (2.4 * (1.0 - 0.4 * u)).max(1.0),
+        );
+    }
+    // Stage 2 of gulp: delicate expanding completion ripple around the icon.
+    if gulp >= 0.35 && gulp < 1.0 {
+        let u = ((gulp - 0.35) / 0.65).clamp(0.0, 1.0);
+        let rip_r = sz * (0.36 + 0.36 * (1.0 - (1.0 - u).powi(2)));
+        let rip_a = ((1.0 - u) * 0.58).clamp(0.0, 0.58);
+        let rip_br = s.create_solid_brush(with_alpha(accent, rip_a))?;
+        s.draw_ellipse(&Ellipse::circle(Vector2::new(cx, cy), rip_r), &rip_br, 1.5);
+    }
 
     // Subtle translucent fill inside bin body for glass depth.
     s.fill_rounded_rect(
         &RoundedRect::uniform(body_r, body_rad),
-        &s.create_solid_brush(with_alpha(ink, ink.a * 0.14))?,
+        &s.create_solid_brush(with_alpha(ink, ink.a * 0.12))?,
     );
     s.draw_rounded_rect(&RoundedRect::uniform(body_r, body_rad), &brush, stroke);
 
@@ -145,27 +206,47 @@ fn draw_trash_icon(
             Vector2::new(fx, flute_top),
             Vector2::new(fx, flute_bot),
             &subtle,
-            (stroke * 0.85).max(1.4),
+            (stroke * 0.85).max(1.3),
         );
     }
 
-    // Lid + handle (lifts cleanly when drag hovers over bin).
-    let lift = if open_lid { sz * 0.13 } else { 0.0 };
+    // Lid + handle: smoothly lifts & tilts open around the right hinge when hovered or gulping.
+    let lift = eff_lid * eff_sz * 0.14;
     let lid_y = body_top - stroke * 1.55 - lid_h - lift;
     let lid_r = Rect::from_xywh(cx - lid_w * 0.5, lid_y, lid_w, lid_h);
-    s.fill_rounded_rect(&RoundedRect::uniform(lid_r, lid_h * 0.5), &brush);
-
     let handle_r = Rect::from_xywh(
         cx - handle_w * 0.5,
         lid_y - handle_h + stroke * 0.35,
         handle_w,
         handle_h,
     );
+
+    let prev_xf = s.transform();
+    if eff_lid > 0.01 {
+        let ang = 0.42_f32 * eff_lid; // ~24 deg tilted open to the upper-right
+        let c = ang.cos();
+        let sn = ang.sin();
+        let px = lid_r.right - lid_h * 0.5;
+        let py = lid_r.bottom;
+        let rot = Matrix3x2 {
+            m11: c,
+            m12: sn,
+            m21: -sn,
+            m22: c,
+            m31: px - px * c + py * sn,
+            m32: py - px * sn - py * c,
+        };
+        s.set_transform(&(rot * prev_xf));
+    }
+    s.fill_rounded_rect(&RoundedRect::uniform(lid_r, lid_h * 0.5), &brush);
     s.draw_rounded_rect(
         &RoundedRect::uniform(handle_r, handle_h * 0.45),
         &brush,
         stroke * 0.92,
     );
+    if eff_lid > 0.01 {
+        s.set_transform(&prev_xf);
+    }
     Ok(())
 }
 
@@ -333,8 +414,15 @@ fn draw_bin_tile(
         s.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &sheen_grad);
     }
 
-    // Recycle "gulp" flash overlay when an item drops cleanly into the bin.
-    let gf = gulp_flash.clamp(0.0, 1.0);
+    // Recycle "gulp" flash overlay when an item drops cleanly into the bin (`gulp_flash` is 0..=1 progress).
+    let gulp_t = gulp_flash.clamp(0.0, 1.0);
+    let gf = if gulp_t <= 0.001 || gulp_t >= 1.0 {
+        0.0
+    } else if gulp_t < 0.25 {
+        gulp_t / 0.25
+    } else {
+        (1.0 - (gulp_t - 0.25) / 0.75).max(0.0)
+    };
     if gf > 0.01 {
         s.fill_rounded_rect(
             &RoundedRect::uniform(rect, radius),
@@ -342,7 +430,7 @@ fn draw_bin_tile(
                 r: 0.96,
                 g: 0.34,
                 b: 0.42,
-                a: 0.38 * gf,
+                a: 0.36 * gf,
             })?,
         );
     }
@@ -381,11 +469,20 @@ fn draw_bin_tile(
         );
     }
 
-    // Centered sculpted vector trash can icon.
+    // Centered sculpted vector trash can icon with tilted lid & 420ms liquid gulp animation.
     let cx = (rect.left + rect.right) * 0.5;
     let cy = (rect.top + rect.bottom) * 0.5 + 1.5;
     let icon_sz = (rect.right - rect.left) * 0.48;
-    draw_trash_icon(s, cx, cy, icon_sz, hot_drop, icon_color)?;
+    draw_trash_icon_animated(
+        s,
+        cx,
+        cy,
+        icon_sz,
+        if hot_drop { 1.0 } else { 0.0 },
+        gulp_t,
+        icon_color,
+        look.accent,
+    )?;
 
     // Optional compact numeric badge in the top-right corner (only when count > 0).
     if badge_count > 0 {

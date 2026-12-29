@@ -236,17 +236,177 @@ impl App {
         }
     }
 
-    /// Pushes the customized SoftBin look live to the single desktop 84×84 Master Tile.
+    /// Computes a Liquid Glass / Frosted visual look that matches normal folder fences (`draw_plate`)
+    /// 1:1 so the Dock bar shares the exact same crystal-clear blur, veil, rim, and tone.
+    pub(super) fn compute_dock_look(&self) -> SoftBinLook {
+        let theme = self.ctx.theme.borrow();
+        // Prefer the customized appearance used by the user's normal folder fences so changing
+        //「设置 › 栅栏 › 外观」/「应用到所有栅栏」immediately keeps the Dock visually identical.
+        let sample = self
+            .state
+            .fences()
+            .iter()
+            .find(|f| f.tool.is_none() && !f.desktop_layout && f.appearance.is_some())
+            .or_else(|| {
+                self.state
+                    .fences()
+                    .iter()
+                    .find(|f| f.tool.is_none() && !f.desktop_layout)
+            });
+        let ov = sample.and_then(|f| f.appearance.as_ref());
+        let tone = ov.and_then(|a| a.glass_tone).unwrap_or(GlassTone::Auto);
+        let dark_backdrop = theme.text_primary.r > 0.5;
+        let mat = ov.and_then(|a| a.material);
+        let opacity = ov.and_then(|a| a.opacity).unwrap_or(1.0).clamp(0.15, 1.5);
+
+        // Exact translucent veil formula from `fence_chrome.rs::draw_plate`.
+        let mut bg = match mat {
+            Some(FenceMaterial::Fluent) => {
+                let base = if dark_backdrop {
+                    ColorF::from_rgba8(0x18, 0x1B, 0x22, 0xD0)
+                } else {
+                    ColorF::from_rgba8(0xF4, 0xF7, 0xFC, 0xD8)
+                };
+                ColorF {
+                    a: (base.a * opacity.min(1.0)).clamp(0.15, 0.92),
+                    ..base
+                }
+            }
+            Some(FenceMaterial::Acrylic) => {
+                let base = if dark_backdrop {
+                    ColorF::from_rgba8(0x10, 0x14, 0x1D, 0x82)
+                } else {
+                    ColorF::from_rgba8(0xF5, 0xF8, 0xFC, 0x7A)
+                };
+                ColorF {
+                    a: (base.a * opacity.min(1.0)).clamp(0.12, 0.86),
+                    ..base
+                }
+            }
+            _ => {
+                let base = if theme.glass_layer_fill.a >= 0.05 {
+                    theme.glass_layer_fill
+                } else {
+                    match tone {
+                        GlassTone::Auto => {
+                            if dark_backdrop {
+                                ColorF::from_rgba8(0x0C, 0x10, 0x18, 0x3A)
+                            } else {
+                                ColorF::from_rgba8(0xF6, 0xF8, 0xFC, 0x22)
+                            }
+                        }
+                        GlassTone::Clear => {
+                            if dark_backdrop {
+                                ColorF::from_rgba8(0x0C, 0x10, 0x18, 0x14)
+                            } else {
+                                ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x10)
+                            }
+                        }
+                        GlassTone::Dark => ColorF::from_rgba8(0x0A, 0x0E, 0x16, 0x56),
+                        GlassTone::Light => ColorF::from_rgba8(0xF4, 0xF7, 0xFC, 0x36),
+                    }
+                };
+                ColorF {
+                    a: (base.a * opacity.min(1.0)).clamp(0.04, 0.85),
+                    ..base
+                }
+            }
+        };
+        if let Some([r, g, b]) = ov.and_then(|a| a.tint_rgb) {
+            let mix = 0.36;
+            bg.r = bg.r * (1.0 - mix) + (f32::from(r) / 255.0) * mix;
+            bg.g = bg.g * (1.0 - mix) + (f32::from(g) / 255.0) * mix;
+            bg.b = bg.b * (1.0 - mix) + (f32::from(b) / 255.0) * mix;
+        }
+
+        let rim_strength = ov
+            .and_then(|a| a.glass_rim)
+            .map(|r| r.clamp(0.0, 1.5))
+            .unwrap_or(theme.lens.rim_light.clamp(0.0, 1.5));
+        let rim_width = if rim_strength <= 0.01 {
+            0.0
+        } else {
+            (0.85 + rim_strength * 0.28).clamp(0.8, 1.25)
+        };
+        let rim = if dark_backdrop {
+            ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.14 + rim_strength * 0.24).clamp(0.0, 0.56),
+            }
+        } else {
+            ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.18 + rim_strength * 0.26).clamp(0.0, 0.62),
+            }
+        };
+        let blur_dip = ov
+            .and_then(|a| a.glass_blur)
+            .map(|b| b.clamp(0.0, 24.0))
+            .unwrap_or(match mat {
+                Some(FenceMaterial::Frosted) => 18.0,
+                Some(FenceMaterial::Acrylic) => 14.0,
+                _ => 6.0,
+            });
+        let refraction = ov
+            .and_then(|a| a.glass_refraction)
+            .map(|r| r.clamp(0.0, 1.5))
+            .unwrap_or(theme.lens.refraction.clamp(0.0, 1.5));
+        let corner_radius = ov
+            .and_then(|a| a.corner_radius)
+            .map(|r| f32::from(r).clamp(6.0, 32.0))
+            .unwrap_or(theme.corner_radius.clamp(12.0, 28.0));
+        let use_gpu_glass = !matches!(mat, Some(FenceMaterial::Fluent));
+
+        SoftBinLook {
+            bg,
+            sheen: ColorF {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: if dark_backdrop { 0.08 } else { 0.14 },
+            },
+            rim,
+            rim_width,
+            icon: theme.text_primary,
+            accent: theme.accent,
+            corner_radius,
+            blur_dip,
+            refraction,
+            rim_light: rim_strength,
+            use_gpu_glass,
+        }
+    }
+
+    /// Pushes the customized SoftBin look live to the desktop 84×84 Master Tile and syncs Dock look.
     pub(super) fn sync_soft_bin_appearance(&self) {
         let look = self.compute_soft_bin_look();
         if let Some(tile) = &self.soft_bin_tile {
             tile.set_look(look);
         }
+        if let Some(dock) = &self.dock_bar {
+            dock.set_look(self.compute_dock_look());
+        }
     }
 
-    /// Initializes the single desktop 84×84 Master Recycle Bin tile (Option A: no duplicate
-    /// floating drag-time dock window).
+    /// Initializes or hides the standalone desktop 84×84 Master Recycle Bin tile depending on
+    /// whether the user merged it into the right end of the Dock bar.
     pub(super) fn ensure_soft_bin_dock(&mut self) {
+        let tools = &self.state.config.settings.tools;
+        let merged_into_dock =
+            tools.enabled && tools.dock_enabled && tools.dock_merge_recycle_bin;
+        if merged_into_dock {
+            if self.soft_bin_tile.take().is_some() {
+                tracing::info!("standalone soft bin tile hidden (merged into Dock bar)");
+            }
+            if let Some(dock) = &self.dock_bar {
+                dock.set_recycle_count(self.soft_bin.entries().len());
+            }
+            return;
+        }
         let look = self.compute_soft_bin_look();
         if self.soft_bin_tile.is_none() {
             let saved_pos = self.soft_bin.tile_pos();
@@ -308,10 +468,14 @@ impl App {
         }
     }
 
-    /// Refreshes every open SoftBin fence window AND updates the 84×84 Master Tile count badge.
+    /// Refreshes every open SoftBin fence window AND updates the Master Tile / Dock bin badge.
     pub(super) fn refresh_soft_bin_views(&self) {
+        let count = self.soft_bin.entries().len();
         if let Some(tile) = &self.soft_bin_tile {
-            tile.set_count(self.soft_bin.entries().len());
+            tile.set_count(count);
+        }
+        if let Some(dock) = &self.dock_bar {
+            dock.set_recycle_count(count);
         }
         let ids: Vec<FenceId> = self
             .state
@@ -403,6 +567,9 @@ impl App {
         self.refresh_soft_bin_views();
         if let Some(tile) = &self.soft_bin_tile {
             tile.play_trash_anim();
+        }
+        if let Some(dock) = &self.dock_bar {
+            dock.play_trash_anim();
         }
         self.schedule_save();
 
